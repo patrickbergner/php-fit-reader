@@ -333,6 +333,18 @@ final class Scenarios
         /** @var list<array{t: int, dist: float, hr: int, cad: int, pow: int}> $ticks */
         $ticks  = [];
         $dynAcc = ['vo' => 0.0, 'gct' => 0.0, 'sl' => 0.0, 'stb' => 0.0, 'n' => 0]; // for session averages
+
+        // Two timer pauses partway round — a 60 s breather and a 5 min rest, at
+        // the given active (moving) seconds. While paused the recorded wall clock
+        // jumps but no records or distance accrue, so the moving timeline stays
+        // gap-free: normalized records past a pause carry elapsed_seconds (wall)
+        // ahead of active_seconds (moving). $offsetAt is the paused seconds
+        // accumulated by a given active second.
+        [$pause1At, $pause1Dur] = [700, 60];
+        [$pause2At, $pause2Dur] = [1300, 300];
+        $offsetAt = static fn (int $activeSec): int =>
+            ($activeSec >= $pause1At ? $pause1Dur : 0) + ($activeSec >= $pause2At ? $pause2Dur : 0);
+
         $cursor = 0.0;
         $t      = 0;
         while (true) {
@@ -364,7 +376,16 @@ final class Scenarios
             // dropouts; the variety comes from fragmentation and a footpod that
             // disconnects for one block. Groups: pos = watch GPS, mov = the
             // watch's distance/speed/temp, hr = chest strap, dyn = footpod.
-            $ts      = $start->modify("+{$t} sec");
+            // A timer pause stops the clock here: emit stop → start events and
+            // jump the wall clock forward by the pause length (no records or
+            // distance accrue across it).
+            $pauseDur = $t === $pause1At ? $pause1Dur : ($t === $pause2At ? $pause2Dur : 0);
+            if (!$done && $pauseDur > 0) {
+                $stopWall = $t + $offsetAt($t) - $pauseDur;
+                $w->add('event', ['timestamp' => $start->modify("+{$stopWall} sec"), 'event' => 'timer', 'event_type' => 'stop', 'event_group' => 0]);
+                $w->add('event', ['timestamp' => $start->modify('+' . ($t + $offsetAt($t)) . ' sec'), 'event' => 'timer', 'event_type' => 'start', 'event_group' => 0]);
+            }
+            $ts      = $start->modify('+' . ($t + $offsetAt($t)) . ' sec');
             $block   = ($done || $t < 300) ? -1 : intdiv($t - 300, 300);
             $gpsDrop = !$done && (($t >= 760 && $t < 778) || ($t >= 2680 && $t < 2698)); // canopy / underpass
             $hrLost  = !$done && $t >= 1640 && $t < 1670;                                 // strap reseat
@@ -451,24 +472,34 @@ final class Scenarios
             $pows = array_column($seg, 'pow');
             $t0   = $seg[0]['t'];
             $tN   = $seg[count($seg) - 1]['t'];
+            // Lap times are wall-clock (so start_time + total_elapsed_time still
+            // covers the lap's records when a pause falls inside it); timer time
+            // stays the moving span.
+            $lapStartWall = $t0 + $offsetAt($t0);
+            $lapWallSpan  = max(1, ($tN + $offsetAt($tN)) - $lapStartWall + 1);
             self::lap(
-                $w, $start->modify("+{$t0} sec"), max(1, $tN - $t0 + 1), $lapLen, 'running',
+                $w, $start->modify("+{$lapStartWall} sec"), $lapWallSpan, $lapLen, 'running',
                 avgHr: (int) round(array_sum($hrs) / count($hrs)),
                 maxHr: max($hrs),
                 avgCad: (int) round(array_sum($cads) / count($cads)),
                 avgPow: (int) round(array_sum($pows) / count($pows)),
                 calories: 65,
+                timerSec: max(1, $tN - $t0 + 1),
             );
         }
 
         $allHr  = array_column($ticks, 'hr');
         $allCad = array_column($ticks, 'cad');
         $allPow = array_column($ticks, 'pow');
-        $end    = $start->modify("+{$duration} sec");
+        $wallDuration = $duration + $offsetAt($duration); // moving seconds + paused seconds
+        $end    = $start->modify("+{$wallDuration} sec");
         self::stopEvent($w, $end);
         $nDyn = max(1, $dynAcc['n']);
+        // total_elapsed_time is the wall clock (includes the pauses); total_timer_time
+        // is the moving time — so movingTime()/stoppedTime() and the normalized
+        // counters reflect the two pauses.
         self::session(
-            $w, $start, $duration, 'running', $totalLen,
+            $w, $start, $wallDuration, 'running', $totalLen,
             numLaps: $lapCount,
             avgHr: (int) round(array_sum($allHr) / count($allHr)),
             maxHr: max($allHr),
@@ -477,6 +508,7 @@ final class Scenarios
             avgPow: (int) round(array_sum($allPow) / count($allPow)),
             maxPow: max($allPow),
             calories: 780, ascent: 35, descent: 35,
+            timerSec: $duration,
             avgVerticalOscillation: round($dynAcc['vo'] / $nDyn, 1),
             avgStanceTime: round($dynAcc['gct'] / $nDyn, 1),
             avgStepLength: round($dynAcc['sl'] / $nDyn, 1),

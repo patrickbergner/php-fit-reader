@@ -35,6 +35,8 @@ final class TcxWriter
 {
     public const NS_TCX = 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2';
     public const NS_AX  = 'http://www.garmin.com/xmlschemas/ActivityExtension/v2';
+    /** Our own namespace for custom fields the TCX/AX schemas don't cover (matches {@see GpxWriter}). */
+    public const NS_FITR = 'https://emontis.com/xmlschemas/fit-reader/v1';
 
     private const AUTHOR_NAME    = 'emontis/fit-reader';
     private const AUTHOR_VERSION = [1, 0];
@@ -56,6 +58,7 @@ final class TcxWriter
         $xml->startElement('TrainingCenterDatabase');
         $xml->writeAttribute('xmlns', self::NS_TCX);
         $xml->writeAttribute('xmlns:ax', self::NS_AX);
+        $xml->writeAttribute('xmlns:fitr', self::NS_FITR);
         $xml->writeAttribute('xmlns:xsi', 'http://www.w3.org/2001/XMLSchema-instance');
         $xml->writeAttribute(
             'xsi:schemaLocation',
@@ -260,19 +263,32 @@ final class TcxWriter
             $xml->writeElement('Cadence', (string) $cad);
         }
 
-        // ax:TPX — Speed (m/s; native FIT speed, else derived speed_kmh→m/s) and Watts.
+        // <Extensions>: ax:TPX — Speed (m/s; native FIT speed, else derived
+        // speed_kmh→m/s) and Watts — plus the normalized-timeline counters in
+        // our own fitr: namespace (valid under Extensions_t's ##other wildcard;
+        // present only on normalized records).
         $speedMps = $r->speed ?? self::derivedSpeedMps($r);
         $watts    = $r->power;
-        if ($speedMps !== null || $watts !== null) {
+        $active   = self::asInt($r->field('active_seconds'));
+        $elapsed  = self::asInt($r->field('elapsed_seconds'));
+        if ($speedMps !== null || $watts !== null || $active !== null || $elapsed !== null) {
             $xml->startElement('Extensions');
-            $xml->startElementNs('ax', 'TPX', null);
-            if ($speedMps !== null) {
-                $xml->writeElementNs('ax', 'Speed', null, self::fmtFloat($speedMps, 3));
+            if ($speedMps !== null || $watts !== null) {
+                $xml->startElementNs('ax', 'TPX', null);
+                if ($speedMps !== null) {
+                    $xml->writeElementNs('ax', 'Speed', null, self::fmtFloat($speedMps, 3));
+                }
+                if ($watts !== null) {
+                    $xml->writeElementNs('ax', 'Watts', null, (string) $watts);
+                }
+                $xml->endElement(); // TPX
             }
-            if ($watts !== null) {
-                $xml->writeElementNs('ax', 'Watts', null, (string) $watts);
+            if ($active !== null) {
+                $xml->writeElementNs('fitr', 'active_seconds', null, (string) $active);
             }
-            $xml->endElement(); // TPX
+            if ($elapsed !== null) {
+                $xml->writeElementNs('fitr', 'elapsed_seconds', null, (string) $elapsed);
+            }
             $xml->endElement(); // Extensions
         }
 

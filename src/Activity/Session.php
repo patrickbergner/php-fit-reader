@@ -17,23 +17,27 @@ final class Session
 
     /**
      * @param array<string|int, mixed> $summary
-     * @param list<Lap>    $laps
-     * @param list<Record> $records  flattened across all laps for convenience
+     * @param list<Lap>             $laps
+     * @param list<Record>          $records     flattened across all laps for convenience
+     * @param list<array{int, int}> $pausedSpans half-open [startSec, endSec] paused ranges from
+     *                                            timer events, passed through to the normalizer
      */
     public function __construct(
         public readonly array $summary,
         public readonly array $laps,
         public readonly array $records,
+        public readonly array $pausedSpans = [],
     ) {
     }
 
     /**
-     * @param list<Lap>    $laps
-     * @param list<Record> $allRecords
+     * @param list<Lap>             $laps
+     * @param list<Record>          $allRecords
+     * @param list<array{int, int}> $pausedSpans
      */
-    public static function build(Message $m, array $laps, array $allRecords): self
+    public static function build(Message $m, array $laps, array $allRecords, array $pausedSpans = []): self
     {
-        return new self($m->fields, $laps, $allRecords);
+        return new self($m->fields, $laps, $allRecords, $pausedSpans);
     }
 
     public ?string $sport {
@@ -246,14 +250,16 @@ final class Session
     }
 
     /**
-     * Records collapsed onto a 1-second timeline with forward-filled fields.
-     * See {@see ContinuousTimelineNormalizer} for the rules.
+     * Records collapsed onto a 1-second timeline with forward-filled fields and
+     * activity pauses removed (this session's timer-event spans are honored on
+     * top of the default gap heuristic). See {@see ContinuousTimelineNormalizer}
+     * for the rules.
      *
      * @return Record[]
      */
     public function recordsNormalized(): array
     {
-        return $this->normalizedCache ??= new ContinuousTimelineNormalizer()->normalize($this->records);
+        return $this->normalizedCache ??= new ContinuousTimelineNormalizer()->normalize($this->records, $this->pausedSpans);
     }
 
     private function aggregateRaw(string $field, string $reducer, bool $zeroIsInvalid): ?int

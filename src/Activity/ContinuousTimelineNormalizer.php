@@ -10,14 +10,26 @@ use Emontis\FitReader\Value\GeoPoint;
  * Strava (and a few other writers) split each logical 1 second sample into
  * several `record` messages at the same timestamp, each carrying a disjoint
  * subset of fields. This class collapses such a stream onto a continuous
- * step-second timeline (one record per step from min to max timestamp,
- * including any gaps in the raw data) and forward-fills missing fields
- * from the last known sample, so downstream consumers see one
- * fully-populated row per second.
+ * step-second timeline (one record per step) and forward-fills missing fields
+ * from the last known sample, so downstream consumers see one fully-populated
+ * row per second.
+ *
+ * Activity pauses are collapsed rather than filled: a gap longer than
+ * $maxGapSeconds — or a span the file flagged with `timer` stop/start events,
+ * passed to {@see normalize()} as $pausedSpans — is skipped instead of emitting
+ * hundreds of forward-filled rows with a frozen position. Every output record
+ * carries two counters: `active_seconds` (its gap-free position on the
+ * collapsed timeline) and `elapsed_seconds` (wall-clock since the first record,
+ * which jumps forward across each collapsed pause). Set $maxGapSeconds to INF
+ * to disable collapsing and restore a fully-continuous fill.
  *
  * Configuration knobs are all constructor-injected with sensible defaults:
  *
  * - $stepSeconds: timeline cadence. Default 1.
+ * - $maxGapSeconds: a gap between consecutive records longer than this (in
+ *   seconds) is treated as an activity pause and collapsed; gaps at or below it
+ *   are forward-filled as usual. INF disables pause collapsing entirely.
+ *   Default 30 (matching {@see Session::movingTime()}'s auto-pause threshold).
  * - $zeroIsInvalid: fields where a value at or near 0 (|v| <= 0.05, so exact
  *   zeros and noisy near-zero float readings both count) means "no signal":
  *   skipped, then the previous valid value is carried. Default ['heart_rate'].
@@ -82,9 +94,13 @@ final class ContinuousTimelineNormalizer
         array $exclude = [],
         array $noFill = self::DEFAULT_NO_FILL,
         array $derive = [],
+        private float $maxGapSeconds = 30.0,
     ) {
         if ($stepSeconds < 1) {
             throw new \InvalidArgumentException('stepSeconds must be >= 1');
+        }
+        if ($maxGapSeconds <= 0.0) {
+            throw new \InvalidArgumentException('maxGapSeconds must be > 0 (use INF to disable pause collapsing)');
         }
         $this->zeroIsInvalid = $zeroIsInvalid;
         $this->include       = ($include === null || $include === []) ? null : $include;
@@ -267,18 +283,36 @@ final class ContinuousTimelineNormalizer
     }
 
     /**
-     * @param Record[] $raw
+     * @param Record[]              $raw
+     * @param list<array{int, int}> $pausedSpans half-open [startSec, endSec] UTC ranges the
+     *                                            device flagged as paused (from timer events);
+     *                                            each is collapsed like an over-threshold gap.
+     *                                            Ignored when collapsing is off (maxGapSeconds = INF).
      * @return list<Record>
      */
-    public function normalize(array $raw): array
+    public function normalize(array $raw, array $pausedSpans = []): array
     {
+        // INF disables pause collapsing: every gap is bridged (the original
+        // fully-continuous behavior) and explicit pause spans are ignored.
+        $collapse = is_finite($this->maxGapSeconds);
+        if (!$collapse) {
+            $pausedSpans = [];
+        }
+
         $buckets = [];
         foreach ($raw as $r) {
             $ts = $r->timestamp;
             if ($ts === null) {
                 continue;
             }
-            $key = intdiv($ts->getTimestamp(), $this->stepSeconds);
+            $sec = $ts->getTimestamp();
+            // Drop records that fall inside a flagged pause — handles the device
+            // that keeps recording (stationary) while paused, so the span itself,
+            // not just an absence of records, drives the collapse below.
+            if ($collapse && self::inPausedInterior($sec, $pausedSpans)) {
+                continue;
+            }
+            $key = intdiv($sec, $this->stepSeconds);
             if (!isset($buckets[$key])) {
                 $buckets[$key] = ['ts' => $ts, 'records' => []];
             } elseif ($ts < $buckets[$key]['ts']) {
@@ -290,13 +324,22 @@ final class ContinuousTimelineNormalizer
             return [];
         }
 
-        // Continuous timeline: synthesize an empty bucket for every step
-        // between min and max so the output has no gaps. Forward-fill picks
-        // up filled fields automatically; no-fill fields stay null there.
-        $minKey = min(array_keys($buckets));
-        $maxKey = max(array_keys($buckets));
-        for ($k = $minKey; $k <= $maxKey; $k++) {
-            if (!isset($buckets[$k])) {
+        // Bridge each gap between consecutive occupied buckets with synthesized
+        // empty step buckets, so forward-fill yields one row per step — EXCEPT
+        // across a pause (a gap longer than maxGapSeconds, or a flagged span),
+        // which is left as a single jump so a multi-minute stop doesn't become
+        // hundreds of forward-filled rows with a frozen position.
+        ksort($buckets);
+        $occupiedKeys = array_keys($buckets);
+        for ($i = 1, $n = count($occupiedKeys); $i < $n; $i++) {
+            $prevKey = $occupiedKeys[$i - 1];
+            $curKey  = $occupiedKeys[$i];
+            $t1 = $buckets[$prevKey]['ts']->getTimestamp();
+            $t2 = $buckets[$curKey]['ts']->getTimestamp();
+            if ($collapse && $this->isPause($t1, $t2, $pausedSpans)) {
+                continue;
+            }
+            for ($k = $prevKey + 1; $k < $curKey; $k++) {
                 $buckets[$k] = [
                     'ts'      => new \DateTimeImmutable('@' . ($k * $this->stepSeconds)),
                     'records' => [],
@@ -366,6 +409,25 @@ final class ContinuousTimelineNormalizer
             $firstValue = $perBucketValues[$bucketKeys[$firstIdx]][$name];
             for ($i = 0; $i < $firstIdx; $i++) {
                 $filled[$bucketKeys[$i]][$name] = $firstValue;
+            }
+        }
+
+        // Pause-aware counters. active_seconds is the row's gap-free position on
+        // the collapsed timeline (index × step); elapsed_seconds is wall-clock
+        // since the first kept bucket, so it jumps forward across every collapsed
+        // pause. Injected straight into $filled (bypassing the include allow-list)
+        // so derivers can read them too; either is suppressible via $exclude.
+        $emitActive  = !in_array('active_seconds', $this->exclude, true);
+        $emitElapsed = !in_array('elapsed_seconds', $this->exclude, true);
+        if ($emitActive || $emitElapsed) {
+            $firstTs = $buckets[$bucketKeys[0]]['ts']->getTimestamp();
+            foreach ($bucketKeys as $i => $key) {
+                if ($emitActive) {
+                    $filled[$key]['active_seconds'] = $i * $this->stepSeconds;
+                }
+                if ($emitElapsed) {
+                    $filled[$key]['elapsed_seconds'] = $buckets[$key]['ts']->getTimestamp() - $firstTs;
+                }
             }
         }
 
@@ -464,6 +526,42 @@ final class ContinuousTimelineNormalizer
             return false;
         }
         return true;
+    }
+
+    /**
+     * Is the transition between two consecutive buckets a pause? True when the
+     * gap exceeds maxGapSeconds, or when it overlaps a span the file flagged as
+     * paused — such transitions are left as a single jump rather than filled.
+     *
+     * @param list<array{int, int}> $pausedSpans
+     */
+    private function isPause(int $t1, int $t2, array $pausedSpans): bool
+    {
+        if (($t2 - $t1) > $this->maxGapSeconds) {
+            return true;
+        }
+        foreach ($pausedSpans as [$start, $end]) {
+            if ($start < $t2 && $end > $t1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Does this UTC second fall strictly inside a flagged pause span? Boundary
+     * seconds (the last pre-pause and first post-pause samples) are kept.
+     *
+     * @param list<array{int, int}> $pausedSpans
+     */
+    private static function inPausedInterior(int $sec, array $pausedSpans): bool
+    {
+        foreach ($pausedSpans as [$start, $end]) {
+            if ($sec > $start && $sec < $end) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

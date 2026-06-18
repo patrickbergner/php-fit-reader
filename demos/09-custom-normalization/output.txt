@@ -18,4 +18,4 @@ Time       HR    km/h    min/km   Cad   Alt
 09:06:00   164   14.4    4.17     188   35.0
 09:06:30   164   14.4    4.17     188   35.0
 09:07:00   164   14.4    4.17     188   35.2
-… (120 rows total at a 30 s step)
+… (122 rows total at a 30 s step)

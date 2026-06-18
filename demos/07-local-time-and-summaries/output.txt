@@ -9,10 +9,10 @@ Time — FIT stores UTC; local is recovered from the activity's offset
   session start (local) 10:00:00 +01:00
 
 Moving vs. elapsed time
-  elapsed (wall-clock)  59:38
+  elapsed (wall-clock)  65:38
   timer (moving)        59:38
   movingTime()          59:38
-  stoppedTime()         0:00
+  stoppedTime()         6:00
 
 Session-average running dynamics
   avg vertical oscillation  81.5 mm

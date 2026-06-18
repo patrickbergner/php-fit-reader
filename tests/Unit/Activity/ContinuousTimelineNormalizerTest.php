@@ -83,4 +83,111 @@ final class ContinuousTimelineNormalizerTest extends TestCase
 
         self::assertSame(0.03, $out[1]->field('power'));
     }
+
+    // --- Pause handling ------------------------------------------------------
+
+    /**
+     * $count consecutive 1 Hz records from epoch $startSec, each with a
+     * monotonically increasing `distance` so collapsed vs filled rows are
+     * trivially distinguishable.
+     *
+     * @return list<Record>
+     */
+    private static function oneHzRun(int $startSec, int $count, float $startDistance = 0.0): array
+    {
+        $out = [];
+        for ($i = 0; $i < $count; $i++) {
+            $out[] = new Record([
+                'timestamp' => new \DateTimeImmutable('@' . ($startSec + $i)),
+                'distance'  => $startDistance + $i,
+            ]);
+        }
+        return $out;
+    }
+
+    /** A gap longer than maxGapSeconds collapses to a single jump, not filled rows. */
+    public function testLongGapIsCollapsedNotFilled(): void
+    {
+        // 10 s of records, a 300 s gap (> 30 s default), then 10 s more.
+        $raw = array_merge(self::oneHzRun(1000, 10), self::oneHzRun(1310, 10, 100.0));
+        $out = new ContinuousTimelineNormalizer()->normalize($raw);
+
+        // 20 rows, not 320 — the pause is one jump, not 300 frozen rows.
+        self::assertCount(20, $out);
+        // The row after the last pre-pause row is the first post-pause row.
+        self::assertSame(9.0, $out[9]->field('distance'));
+        self::assertSame(100.0, $out[10]->field('distance'));
+    }
+
+    /** A gap at or below maxGapSeconds is still bridged and forward-filled. */
+    public function testShortGapIsStillForwardFilled(): void
+    {
+        // 5 s of records, a 20 s gap (<= 30 s), 5 s more = a continuous 30 s span.
+        $raw = array_merge(self::oneHzRun(1000, 5), self::oneHzRun(1025, 5, 50.0));
+        $out = new ContinuousTimelineNormalizer()->normalize($raw);
+
+        self::assertCount(30, $out);
+        // A synthesized gap row carries the forward-filled last pre-gap distance.
+        self::assertSame(4.0, $out[10]->field('distance'));
+    }
+
+    /**
+     * An explicit pause span collapses even a short pause the gap heuristic
+     * would miss, dropping records the device kept writing inside it.
+     */
+    public function testExplicitPausedSpanDropsInteriorRecordsAndCollapses(): void
+    {
+        // Continuous 1 Hz for 60 s, but the file flags 1010..1040 as paused.
+        $raw   = self::oneHzRun(1000, 60);
+        $spans = [[1010, 1040]];
+        $out   = new ContinuousTimelineNormalizer()->normalize($raw, $spans);
+
+        // Kept: 1000..1010 (11) + 1040..1059 (20) = 31; the 29 interior dropped.
+        self::assertCount(31, $out);
+        self::assertSame(10.0, $out[10]->field('distance')); // last pre-pause (ts 1010)
+        self::assertSame(40.0, $out[11]->field('distance')); // first post-pause (ts 1040)
+    }
+
+    /** active_seconds stays contiguous across a collapse; elapsed_seconds jumps. */
+    public function testCountersTrackActiveVsElapsedAcrossACollapsedPause(): void
+    {
+        $raw = array_merge(self::oneHzRun(1000, 10), self::oneHzRun(1310, 10, 100.0));
+        $out = new ContinuousTimelineNormalizer()->normalize($raw);
+
+        self::assertSame(0, $out[0]->field('active_seconds'));
+        self::assertSame(0, $out[0]->field('elapsed_seconds'));
+        self::assertSame(9, $out[9]->field('active_seconds'));
+        self::assertSame(9, $out[9]->field('elapsed_seconds'));
+        // Across the collapsed pause: active advances by one step, elapsed by the
+        // real wall-clock gap (1310 - 1000 = 310).
+        self::assertSame(10, $out[10]->field('active_seconds'));
+        self::assertSame(310, $out[10]->field('elapsed_seconds'));
+    }
+
+    /** maxGapSeconds: INF disables collapsing and restores the continuous fill. */
+    public function testInfiniteMaxGapRestoresContinuousFill(): void
+    {
+        $raw = array_merge(self::oneHzRun(1000, 10), self::oneHzRun(1310, 10, 100.0));
+        $out = new ContinuousTimelineNormalizer(maxGapSeconds: INF)->normalize($raw);
+
+        // 1000..1319 inclusive = 320 rows, every second filled.
+        self::assertCount(320, $out);
+    }
+
+    /** Either counter can be suppressed by naming it in $exclude. */
+    public function testCountersCanBeExcluded(): void
+    {
+        $out = new ContinuousTimelineNormalizer(exclude: ['active_seconds', 'elapsed_seconds'])
+            ->normalize(self::oneHzRun(1000, 3));
+
+        self::assertArrayNotHasKey('active_seconds', $out[0]->all());
+        self::assertArrayNotHasKey('elapsed_seconds', $out[0]->all());
+    }
+
+    /** A non-positive maxGapSeconds is a programmer error. */
+    public function testNonPositiveMaxGapSecondsThrows(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new ContinuousTimelineNormalizer(maxGapSeconds: 0.0);
+    }
 }

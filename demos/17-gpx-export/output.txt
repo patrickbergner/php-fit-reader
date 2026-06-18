@@ -3,7 +3,7 @@
 ──────────────────────────────────────────────────────────────────────
 
 raw GPX        → tiergarten-raw.gpx (1332464 bytes)
-normalized GPX → tiergarten-normalized.gpx (1624650 bytes)
+normalized GPX → tiergarten-normalized.gpx (2044810 bytes)
 
 activityToGpxString(): 1332464 bytes. First lines:
 

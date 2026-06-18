@@ -10,20 +10,24 @@ final class Lap
 {
     /**
      * @param array<string|int, mixed> $summary
-     * @param list<Record> $records
+     * @param list<Record>          $records
+     * @param list<array{int, int}> $pausedSpans half-open [startSec, endSec] paused ranges from
+     *                                            timer events, passed through to the normalizer
      */
     public function __construct(
         public readonly array $summary,
         public readonly array $records,
+        public readonly array $pausedSpans = [],
     ) {
     }
 
     /**
-     * @param list<Record> $records
+     * @param list<Record>          $records
+     * @param list<array{int, int}> $pausedSpans
      */
-    public static function fromMessage(Message $m, array $records): self
+    public static function fromMessage(Message $m, array $records, array $pausedSpans = []): self
     {
-        return new self($m->fields, $records);
+        return new self($m->fields, $records, $pausedSpans);
     }
 
     public ?string $sport {

@@ -124,9 +124,11 @@ final class GpxWriter
         }
 
         // TrackPointExtension v1 fields (atemp, wtemp, depth, hr, cad), then
-        // <power> and the derived <speed_kmh> / <pace_min_per_km> as separate
-        // sibling extensions. wtemp isn't present in the FIT record message
-        // so it's never emitted.
+        // <power> and the derived <speed_kmh> / <pace_min_per_km> plus the
+        // normalized-timeline counters <active_seconds> / <elapsed_seconds> as
+        // separate sibling extensions. wtemp isn't present in the FIT record
+        // message so it's never emitted; the counters appear only on normalized
+        // records.
         $atemp    = $r->temperature;
         $depth    = $r->depth;
         $hr       = $r->heartRate;
@@ -134,10 +136,12 @@ final class GpxWriter
         $power    = $r->power;
         $speedKmh = self::asFloat($r->field('speed_kmh'));
         $paceMpk  = self::asFloat($r->field('pace_min_per_km'));
+        $active   = self::asInt($r->field('active_seconds'));
+        $elapsed  = self::asInt($r->field('elapsed_seconds'));
 
         $hasTpx     = $atemp !== null || $depth !== null || $hr !== null || $cad !== null;
         $hasPower   = $power !== null;
-        $hasDerived = $speedKmh !== null || $paceMpk !== null;
+        $hasDerived = $speedKmh !== null || $paceMpk !== null || $active !== null || $elapsed !== null;
         if (!$hasTpx && !$hasPower && !$hasDerived) {
             $xml->endElement(); // trkpt
             return;
@@ -166,6 +170,12 @@ final class GpxWriter
         }
         if ($paceMpk !== null) {
             $xml->writeElementNs('fitr', 'pace_min_per_km', null, self::fmtFloat($paceMpk, 2));
+        }
+        if ($active !== null) {
+            $xml->writeElementNs('fitr', 'active_seconds', null, (string) $active);
+        }
+        if ($elapsed !== null) {
+            $xml->writeElementNs('fitr', 'elapsed_seconds', null, (string) $elapsed);
         }
         $xml->endElement(); // extensions
 
@@ -198,6 +208,13 @@ final class GpxWriter
     {
         if (is_float($v)) return $v;
         if (is_int($v))   return (float) $v;
+        return null;
+    }
+
+    private static function asInt(mixed $v): ?int
+    {
+        if (is_int($v))   return $v;
+        if (is_float($v)) return (int) round($v);
         return null;
     }
 }

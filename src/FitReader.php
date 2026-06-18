@@ -38,10 +38,16 @@ use Emontis\FitReader\Protocol\Decoder;
  *             forward-filled), same as {@see Session::recordsNormalized()};
  *   - array ⇒ normalization with the array spread as named arguments into
  *             {@see ContinuousTimelineNormalizer} (`stepSeconds`,
- *             `zeroIsInvalid`, `include`, `exclude`, `noFill`, `derive`). No
- *             derived fields are added unless the caller puts them in
- *             `derive` — see {@see perRun()} for stateful derivers across
- *             multi-session files.
+ *             `zeroIsInvalid`, `include`, `exclude`, `noFill`, `derive`,
+ *             `maxGapSeconds`). No derived fields are added unless the caller
+ *             puts them in `derive` — see {@see perRun()} for stateful derivers
+ *             across multi-session files.
+ *
+ * Normalization collapses activity pauses (gaps longer than `maxGapSeconds`,
+ * default 30, plus any timer-event spans the file carries) instead of
+ * forward-filling them, and stamps each record with `active_seconds` (gap-free)
+ * and `elapsed_seconds` (wall-clock) counters. Pass `maxGapSeconds: INF` to
+ * disable collapsing and restore a fully-continuous fill.
  *
  * GPX export (GPX 1.1 with Garmin TrackPointExtension v1 — atemp, depth,
  * hr, cad — plus a bare <power> sibling extension; derived fields like
@@ -109,7 +115,7 @@ use Emontis\FitReader\Protocol\Decoder;
  *   - FitReader::minutesPerKilometerFromGps($smoothingSeconds)
  *   - FitReader::minutesPerMileFromGps($smoothingSeconds)
  *
- * @phpstan-type NormalizeOptions array{stepSeconds?: int, zeroIsInvalid?: list<string>, include?: list<string>|null, exclude?: list<string>, noFill?: list<string>, derive?: array<string, (callable(?Record, Record): mixed)|DeriverFactory>}
+ * @phpstan-type NormalizeOptions array{stepSeconds?: int, zeroIsInvalid?: list<string>, include?: list<string>|null, exclude?: list<string>, noFill?: list<string>, derive?: array<string, (callable(?Record, Record): mixed)|DeriverFactory>, maxGapSeconds?: float}
  */
 final class FitReader
 {
@@ -389,7 +395,7 @@ final class FitReader
             return static fn (Session $s): array => $s->records;
         }
         $config = $normalize === true ? [] : $normalize;
-        return static fn (Session $s): array => new ContinuousTimelineNormalizer(...$config)->normalize($s->records);
+        return static fn (Session $s): array => new ContinuousTimelineNormalizer(...$config)->normalize($s->records, $s->pausedSpans);
     }
 
     /**
@@ -406,7 +412,7 @@ final class FitReader
             return static fn (Lap $l): array => $l->records;
         }
         $config = $normalize === true ? [] : $normalize;
-        return static fn (Lap $l): array => new ContinuousTimelineNormalizer(...$config)->normalize($l->records);
+        return static fn (Lap $l): array => new ContinuousTimelineNormalizer(...$config)->normalize($l->records, $l->pausedSpans);
     }
 
     /**
@@ -607,6 +613,7 @@ final class FitReader
         array $exclude = [],
         array $noFill = ContinuousTimelineNormalizer::DEFAULT_NO_FILL,
         array $derive = [],
+        float $maxGapSeconds = 30.0,
     ): ContinuousTimelineNormalizer {
         return new ContinuousTimelineNormalizer(
             stepSeconds:   $stepSeconds,
@@ -615,6 +622,7 @@ final class FitReader
             exclude:       $exclude,
             noFill:        $noFill,
             derive:        $derive,
+            maxGapSeconds: $maxGapSeconds,
         );
     }
 

@@ -87,7 +87,8 @@ final class ActivityReader
             throw new InvalidFileException('FIT file has no file_id message');
         }
 
-        $sessions = self::assembleSessions($sessionMessages, $lapMessages, $records);
+        $pausedSpans = self::pausedSpansFromEvents($events);
+        $sessions = self::assembleSessions($sessionMessages, $lapMessages, $records, $pausedSpans);
 
         return new Activity(
             fileId:      $fileId,
@@ -100,12 +101,13 @@ final class ActivityReader
     }
 
     /**
-     * @param Message[] $sessionMsgs
-     * @param Message[] $lapMsgs
-     * @param Record[]  $records
+     * @param Message[]             $sessionMsgs
+     * @param Message[]             $lapMsgs
+     * @param Record[]              $records
+     * @param list<array{int, int}> $pausedSpans
      * @return Session[]
      */
-    private static function assembleSessions(array $sessionMsgs, array $lapMsgs, array $records): array
+    private static function assembleSessions(array $sessionMsgs, array $lapMsgs, array $records, array $pausedSpans): array
     {
         if ($sessionMsgs === []) {
             return [];
@@ -117,19 +119,20 @@ final class ActivityReader
         usort($lapMsgs, $cmpStart);
         usort($records, static fn (Record $a, Record $b) => ($a->timestamp?->getTimestamp() ?? PHP_INT_MAX) <=> ($b->timestamp?->getTimestamp() ?? PHP_INT_MAX));
 
-        // Fast path: single session — everything goes to it.
+        // Fast path: single session — everything (records, laps, pause spans)
+        // goes to it.
         if (count($sessionMsgs) === 1) {
             $sm   = $sessionMsgs[0];
             $laps = array_map(
-                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($records, $lm->fields)),
+                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($records, $lm->fields), self::lapSpans($pausedSpans, $lm->fields)),
                 $lapMsgs,
             );
-            return [Session::build($sm, $laps, $records)];
+            return [Session::build($sm, $laps, $records, $pausedSpans)];
         }
 
-        // Multi-session: bucket records/laps by session time range.
+        // Multi-session: bucket records/laps/pause-spans by session time range.
         $sessions = [];
-        foreach ($sessionMsgs as $i => $sm) {
+        foreach ($sessionMsgs as $sm) {
             $start = self::ts($sm->fields['start_time'] ?? null);
             $end   = $start + (int) self::secondsField($sm->fields['total_elapsed_time'] ?? null);
             $myRecords = array_values(array_filter(
@@ -139,6 +142,7 @@ final class ActivityReader
                     return $ts !== null && $ts >= $start && $ts <= $end;
                 },
             ));
+            $mySpans = self::spansInRange($pausedSpans, $start, $end);
             $myLapMsgs = array_values(array_filter(
                 $lapMsgs,
                 static function (Message $lm) use ($start, $end): bool {
@@ -147,10 +151,10 @@ final class ActivityReader
                 },
             ));
             $myLaps = array_map(
-                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($myRecords, $lm->fields)),
+                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($myRecords, $lm->fields), self::lapSpans($mySpans, $lm->fields)),
                 $myLapMsgs,
             );
-            $sessions[] = Session::build($sm, $myLaps, $myRecords);
+            $sessions[] = Session::build($sm, $myLaps, $myRecords, $mySpans);
         }
         return $sessions;
     }
@@ -175,6 +179,78 @@ final class ActivityReader
                 return $ts !== null && $ts >= $start && $ts <= $end;
             },
         ));
+    }
+
+    /**
+     * Pair `timer` stop/stop_all → start events into half-open [stopSec, startSec]
+     * paused spans. Consecutive stops collapse to the first; an unmatched trailing
+     * stop (the activity-end stop) is dropped.
+     *
+     * @param array<int, array<string|int, mixed>> $events
+     * @return list<array{int, int}>
+     */
+    private static function pausedSpansFromEvents(array $events): array
+    {
+        $timer = array_values(array_filter(
+            $events,
+            static fn (array $e): bool => ($e['event'] ?? null) === 'timer',
+        ));
+        usort(
+            $timer,
+            static fn (array $a, array $b): int => self::ts($a['timestamp'] ?? null) <=> self::ts($b['timestamp'] ?? null),
+        );
+
+        $spans = [];
+        $pauseStart = null;
+        foreach ($timer as $e) {
+            $type = $e['event_type'] ?? null;
+            $when = self::ts($e['timestamp'] ?? null);
+            if ($when === 0) {
+                continue;
+            }
+            if ($type === 'stop' || $type === 'stop_all') {
+                $pauseStart ??= $when;
+            } elseif ($type === 'start') {
+                if ($pauseStart !== null && $when > $pauseStart) {
+                    $spans[] = [$pauseStart, $when];
+                }
+                $pauseStart = null;
+            }
+        }
+        return $spans;
+    }
+
+    /**
+     * The paused spans overlapping the half-open second range [$start, $end).
+     *
+     * @param list<array{int, int}> $spans
+     * @return list<array{int, int}>
+     */
+    private static function spansInRange(array $spans, int $start, int $end): array
+    {
+        return array_values(array_filter(
+            $spans,
+            static fn (array $s): bool => $s[0] < $end && $s[1] > $start,
+        ));
+    }
+
+    /**
+     * The paused spans overlapping a lap's time range (start_time +
+     * total_elapsed_time), mirroring {@see recordsInRange()}'s range math.
+     *
+     * @param list<array{int, int}>   $spans
+     * @param array<string|int,mixed> $lapFields
+     * @return list<array{int, int}>
+     */
+    private static function lapSpans(array $spans, array $lapFields): array
+    {
+        $start = self::ts($lapFields['start_time'] ?? null);
+        if ($start === 0) {
+            return [];
+        }
+        $duration = (int) self::secondsField($lapFields['total_elapsed_time'] ?? null);
+        $end = $start + max($duration, 1);
+        return self::spansInRange($spans, $start, $end);
     }
 
     private static function ts(mixed $v): int

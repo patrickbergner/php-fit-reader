@@ -67,6 +67,8 @@ final class KmlWriter
         $xml->writeAttribute('id', self::SCHEMA_ID);
         $this->writeArrayField($xml, 'heartrate', 'int');
         $this->writeArrayField($xml, 'cadence', 'int');
+        $this->writeArrayField($xml, 'active_seconds', 'int');
+        $this->writeArrayField($xml, 'elapsed_seconds', 'int');
         $xml->endElement(); // Schema
 
         foreach ($activity->sessions as $i => $session) {
@@ -159,13 +161,17 @@ final class KmlWriter
             ));
         }
 
-        $hasHr  = false;
-        $hasCad = false;
+        $hasHr      = false;
+        $hasCad     = false;
+        $hasActive  = false;
+        $hasElapsed = false;
         foreach ($fixes as $r) {
-            $hasHr  = $hasHr  || $r->heartRate !== null;
-            $hasCad = $hasCad || $r->cadence !== null;
+            $hasHr      = $hasHr      || $r->heartRate !== null;
+            $hasCad     = $hasCad     || $r->cadence !== null;
+            $hasActive  = $hasActive  || $r->field('active_seconds') !== null;
+            $hasElapsed = $hasElapsed || $r->field('elapsed_seconds') !== null;
         }
-        if ($hasHr || $hasCad) {
+        if ($hasHr || $hasCad || $hasActive || $hasElapsed) {
             $xml->startElement('ExtendedData');
             $xml->startElement('SchemaData');
             $xml->writeAttribute('schemaUrl', '#' . self::SCHEMA_ID);
@@ -174,6 +180,12 @@ final class KmlWriter
             }
             if ($hasCad) {
                 $this->writeSimpleArray($xml, 'cadence', $fixes, static fn (Record $r): ?int => $r->cadence);
+            }
+            if ($hasActive) {
+                $this->writeSimpleArray($xml, 'active_seconds', $fixes, static fn (Record $r): ?int => self::asInt($r->field('active_seconds')));
+            }
+            if ($hasElapsed) {
+                $this->writeSimpleArray($xml, 'elapsed_seconds', $fixes, static fn (Record $r): ?int => self::asInt($r->field('elapsed_seconds')));
             }
             $xml->endElement(); // SchemaData
             $xml->endElement(); // ExtendedData
@@ -249,5 +261,12 @@ final class KmlWriter
             $s = rtrim(rtrim($s, '0'), '.');
         }
         return $s === '' || $s === '-' ? '0' : $s;
+    }
+
+    private static function asInt(mixed $v): ?int
+    {
+        if (is_int($v))   return $v;
+        if (is_float($v)) return (int) round($v);
+        return null;
     }
 }

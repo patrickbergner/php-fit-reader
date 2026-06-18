@@ -12,8 +12,12 @@ Device-info messages: 3
   manufacturer=garmin product=2697 battery=88
   manufacturer=garmin product=3287 battery=76
 
-Events: 2
+Events: 6
   09:00:00  timer / start
-  09:59:38  timer / stop_all
+  09:11:40  timer / stop
+  09:12:40  timer / start
+  09:22:40  timer / stop
+  09:27:40  timer / start
+  10:05:38  timer / stop_all
 
 Raw activity summary keys: total_timer_time, num_sessions, type, event, event_type, local_timestamp, timestamp

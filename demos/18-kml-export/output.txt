@@ -2,10 +2,10 @@
 18 · KML export (Google Earth) — raw, normalized, and as a string
 ──────────────────────────────────────────────────────────────────────
 
-raw KML        → tiergarten-raw.kml (626769 bytes)
-normalized KML → tiergarten-normalized.kml (635967 bytes)
+raw KML        → tiergarten-raw.kml (626894 bytes)
+normalized KML → tiergarten-normalized.kml (920431 bytes)
 
-activityToKmlString(): 626769 bytes. First lines:
+activityToKmlString(): 626894 bytes. First lines:
 
   <?xml version="1.0" encoding="UTF-8"?>
   <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">

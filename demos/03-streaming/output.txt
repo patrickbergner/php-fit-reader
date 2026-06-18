@@ -5,8 +5,8 @@
 Message counts by type:
   record           4179
   lap                12
+  event               6
   device_info         3
-  event               2
   file_id             1
   file_creator        1
   field_description      1

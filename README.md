@@ -84,7 +84,7 @@ foreach (FitReader::messages('big-ride.fit') as $msg) {
 The eager facade is a small tree of `readonly` objects — this is what you analyze and visualize.
 
 - **[`Activity`](src/Activity/Activity.php)** — `fileId`, `fileCreator`, `sessions[]`, `deviceInfos[]`, `events[]`, `summary`. Helpers: `manufacturer()`, `timeCreated()`, `numSessions()`, `totalTimerTime()`. Local time (FIT stores UTC): `utcOffsetSeconds()`, `localTimeCreated()`, `toLocalTime($utc)`.
-- **[`Session`](src/Activity/Session.php)** — `summary`, `laps[]`, `records[]` (flattened across laps for convenience). Typed accessors: `sport()`, `subSport()`, `startTime()`, `totalDistance()`, `totalTimerTime()`, `totalElapsedTime()`, `movingTime()`, `stoppedTime()`, `avgHeartRate()`, `maxHeartRate()`, `avgCadence()`, `maxCadence()`, `avgPower()`, `maxPower()`, `totalCalories()`, `totalAscent()`, `totalDescent()`, plus average running dynamics (`avgVerticalOscillation()`, `avgStanceTime()`, `avgStepLength()`, …). `recordsNormalized()` for the 1-second forward/back-filled view.
+- **[`Session`](src/Activity/Session.php)** — `summary`, `laps[]`, `records[]` (flattened across laps for convenience). Typed accessors: `sport()`, `subSport()`, `startTime()`, `totalDistance()`, `totalTimerTime()`, `totalElapsedTime()`, `movingTime()`, `stoppedTime()`, `avgHeartRate()`, `maxHeartRate()`, `avgCadence()`, `maxCadence()`, `avgPower()`, `maxPower()`, `totalCalories()`, `totalAscent()`, `totalDescent()`, plus average running dynamics (`avgVerticalOscillation()`, `avgStanceTime()`, `avgStepLength()`, …). `recordsNormalized()` for the 1-second forward/back-filled view (with activity pauses collapsed).
 - **[`Lap`](src/Activity/Lap.php)** — `summary`, `records[]`, sport/start/totals accessors.
 - **[`Record`](src/Activity/Record.php)** — `timestamp()`, `position()`, `distance()`, `speed()`, `altitude()`, `heartRate()`, `cadence()`, `power()`, `temperature()`, `depth()`, `grade()`, `gpsAccuracy()`. Running/cycling dynamics: `verticalOscillation()`, `stanceTime()`, `stepLength()`, `verticalRatio()`, `respirationRate()`, `leftRightBalance()`, pedal torque/smoothness, … Escape hatches: `field(name, default)`, `developerField(name, default)` (Connect IQ app fields), and `all()` return the raw resolved fields.
 - **[`GeoPoint`](src/Value/GeoPoint.php)** — `lat`, `lng` floats, in decimal degrees.
@@ -96,7 +96,7 @@ Missing values are surfaced as PHP `null` — the FIT base-type invalid sentinel
 
 FIT writers vary. Some devices emit one dense `record` message per second with every sensor field populated. Others emit one `record` message for every position or sensor readout, potentially multiple per second and each carrying a disjoint subset of fields.
 
-[`ContinuousTimelineNormalizer`](src/Activity/ContinuousTimelineNormalizer.php) collapses either input onto a continuous 1-second timeline with forward/back-filled fields, so you can iterate "one fully populated record per second" without worrying about which writer produced the file.
+[`ContinuousTimelineNormalizer`](src/Activity/ContinuousTimelineNormalizer.php) collapses either input onto a continuous 1-second timeline with forward/back-filled fields, so you can iterate "one fully populated record per second" without worrying about which writer produced the file. Activity pauses are collapsed rather than filled — see [Activity pauses](#activity-pauses) below.
 
 Sessions expose the normalized view via `$session->recordsNormalized()` (computed and cached on first call).
 
@@ -109,6 +109,19 @@ foreach (FitReader::activity('ride.fit')->sessions as $session) {
 }
 ```
 
+### Activity pauses
+
+A pause — a long gap in the record stream, or a span the device flagged with `timer` stop/start events — is *collapsed*, not forward-filled: the normalized timeline jumps straight from the last sample before the pause to the first after it, instead of emitting hundreds of rows with a frozen position and stale sensor readings. Each normalized record carries two counters so the timeline stays interpretable after the collapse:
+
+- `active_seconds` — the record's gap-free position on the collapsed timeline (continuous; paused time excluded);
+- `elapsed_seconds` — wall-clock seconds since the session start (non-continuous, jumps forward after each pause).
+
+The threshold is the `maxGapSeconds` knob (default `30`, matching `Session::movingTime()`'s auto-pause threshold): gaps longer than it collapse, gaps at or below it are bridged and filled as usual. Set it to `INF` to disable collapsing and restore a fully-continuous fill (the two counters are still added — list them in `exclude` to drop them).
+
+Reading through `$session->recordsNormalized()`, or passing `normalize: true` to an exporter, honors that session's own timer-event spans automatically, independant from `maxGapSeconds`.
+
+Both counters travel into the exporters as well (only for normalized exports): as CSV columns, as `fitr:active_seconds` / `fitr:elapsed_seconds` extension elements in GPX and TCX, and as `gx:SimpleArrayData` arrays in KML. GeoJSON stays geometry-only (RFC 7946 has no per-vertex data slot).
+
 ### Customization
 
 If you want to customize the normalization with one or many of
@@ -118,6 +131,7 @@ If you want to customize the normalization with one or many of
 * excluding certain fields (blacklist, processed after the inclusion whitelist),
 * treating zero values of certain fields as "missing/invalid data" (not meaning empty but really `0`, like heart rate, default)
 * defining fields that must not be forward/back-filled (for instantaneous metrics like speed/cadence/power where carrying forward a stale value would misrepresent reality, empty by default),
+* tuning the pause threshold (`maxGapSeconds`, default 30 seconds; `INF` disables pause collapsing — see [Activity pauses](#activity-pauses)),
 
 build a custom normalizer:
 
@@ -128,6 +142,7 @@ $normalizer = FitReader::normalizer(
     noFill:        ['power'],
     include:       ['…'],
     exclude:       ['…'],
+    maxGapSeconds: INF,
     derive: [
         // smoothing in a 10 second moving time window
         'speed_kmh' => FitReader::kilometersPerHourFromGps(10),
@@ -413,7 +428,7 @@ What's in scope today:
 - Typed **running/cycling dynamics** (vertical oscillation, stance time, step length, pedal balance, …), **local time** (UTC ↔ local), and **moving vs. stopped time**.
 - **Analyze** on the objects directly — best splits, HR zones, elevation/grade, aerobic decoupling (see the [demos](demos/)).
 - Track **visualization** prep — bounding box/center, Douglas–Peucker simplification, Google/Mapbox **encoded polylines**.
-- Collapsing the data stream onto a **continuous step-second timeline** for easier processing and with pluggable derivers.
+- Collapsing the data stream onto a **continuous step-second timeline** (with activity pauses removed) for easier processing and with pluggable derivers.
 - Convenience **exporters**: Comma-separated values (**CSV**), GPS Exchange Format 1.1 (**GPX**), Keyhole Markup Language 2.2 (**KML**), Garmin Training Center v2 (**TCX**), **GeoJSON** (RFC 7946), and a **Mapbox** PNG renderer.
 
 What isn't:
