@@ -18,6 +18,8 @@ jobs:
         php: ['8.4', '8.5']
     steps:
       - uses: actions/checkout@v6
+        with:
+          lfs: true
 
       - name: Set up PHP
         uses: shivammathur/setup-php@v2

@@ -5,24 +5,36 @@ declare(strict_types=1);
 namespace Emontis\FitReader\Tests\Unit\Activity;
 
 use Emontis\FitReader\FitReader;
+use Emontis\FitReader\Util\SyntheticFit\Scenarios;
+use Emontis\FitReader\Util\SyntheticFit\Writer;
 use PHPUnit\Framework\TestCase;
 
 /**
- * End-to-end pause handling: the committed synthetic fixtures carry `timer`
- * stop/start events, so decoding them must surface paused spans on the session
- * and the normalizer must collapse each pause rather than forward-fill it.
+ * End-to-end pause handling: the synthetic scenarios carry `timer` stop/start
+ * events, so decoding them must surface paused spans on the session and the
+ * normalizer must collapse each pause rather than forward-fill it.
+ *
+ * The FIT is generated in memory from the same {@see Scenarios} that produce the
+ * committed `samples/default` fixtures, so this stays a pure unit test with no
+ * dependency on the (Git LFS-tracked) binary fixtures.
  */
 final class PauseHandlingTest extends TestCase
 {
-    private const SAMPLE_DIR = __DIR__ . '/../../../resources/samples/default';
+    private string $path = '';
 
-    private static function fixture(string $name): string
+    protected function tearDown(): void
     {
-        $path = self::SAMPLE_DIR . '/' . $name;
-        if (!is_file($path)) {
-            self::markTestSkipped("Fixture not found: {$path} (run bin/generate-default-samples)");
+        if ($this->path !== '' && is_file($this->path)) {
+            @unlink($this->path);
         }
-        return $path;
+    }
+
+    /** Decode a scenario's FIT bytes via a throwaway temp file. */
+    private function fit(Writer $w): string
+    {
+        $this->path = (string) tempnam(sys_get_temp_dir(), 'fit');
+        file_put_contents($this->path, $w->toBytes());
+        return $this->path;
     }
 
     /**
@@ -33,7 +45,7 @@ final class PauseHandlingTest extends TestCase
      */
     public function testLongTimerPauseIsCollapsed(): void
     {
-        $session = FitReader::activity(self::fixture('paused-long-gap.fit'))->sessions[0];
+        $session = FitReader::activity($this->fit(Scenarios::pausedLongGap()))->sessions[0];
 
         self::assertCount(1, $session->pausedSpans, 'one timer stop/start span expected');
 
@@ -61,7 +73,7 @@ final class PauseHandlingTest extends TestCase
      */
     public function testMultipleAutopausesAllCollapse(): void
     {
-        $session = FitReader::activity(self::fixture('commute-with-autopause.fit'))->sessions[0];
+        $session = FitReader::activity($this->fit(Scenarios::commuteWithAutopause()))->sessions[0];
 
         self::assertCount(3, $session->pausedSpans);
         self::assertSame(count($session->records), count($session->recordsNormalized()));
