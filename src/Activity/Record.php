@@ -41,8 +41,14 @@ final class Record
         get => self::asFloat($this->fields['distance'] ?? null);
     }
 
+    /**
+     * Speed in metres per second. Falls back to `enhanced_speed`: current Garmin
+     * devices write only that field, so reading `speed` alone yields null on
+     * most real-world files.
+     */
     public ?float $speed {
-        get => self::asFloat($this->fields['speed'] ?? null);
+        get => self::asFloat($this->fields['speed'] ?? null)
+            ?? self::asFloat($this->fields['enhanced_speed'] ?? null);
     }
 
     public ?float $altitude {

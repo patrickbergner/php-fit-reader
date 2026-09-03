@@ -56,6 +56,62 @@ final class Lap
         get => self::asFloat($this->summary['total_elapsed_time'] ?? null);
     }
 
+    /** Average speed in metres per second, falling back to `enhanced_avg_speed`. */
+    public ?float $avgSpeed {
+        get => self::asFloat($this->summary['avg_speed'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_avg_speed'] ?? null);
+    }
+
+    /** Maximum speed in metres per second, falling back to `enhanced_max_speed`. */
+    public ?float $maxSpeed {
+        get => self::asFloat($this->summary['max_speed'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_max_speed'] ?? null);
+    }
+
+    /** Lowest altitude in metres, falling back to `enhanced_min_altitude`. */
+    public ?float $minAltitude {
+        get => self::asFloat($this->summary['min_altitude'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_min_altitude'] ?? null);
+    }
+
+    /** Highest altitude in metres, falling back to `enhanced_max_altitude`. */
+    public ?float $maxAltitude {
+        get => self::asFloat($this->summary['max_altitude'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_max_altitude'] ?? null);
+    }
+
+    public ?int $avgHeartRate {
+        get => self::asInt($this->summary['avg_heart_rate'] ?? null);
+    }
+
+    public ?int $maxHeartRate {
+        get => self::asInt($this->summary['max_heart_rate'] ?? null);
+    }
+
+    public ?int $avgCadence {
+        get => self::asInt($this->summary['avg_cadence'] ?? null);
+    }
+
+    public ?int $avgPower {
+        get => self::asInt($this->summary['avg_power'] ?? null);
+    }
+
+    public ?int $maxPower {
+        get => self::asInt($this->summary['max_power'] ?? null);
+    }
+
+    public ?int $totalAscent {
+        get => self::asInt($this->summary['total_ascent'] ?? null);
+    }
+
+    public ?int $totalDescent {
+        get => self::asInt($this->summary['total_descent'] ?? null);
+    }
+
+    public ?int $totalCalories {
+        get => self::asInt($this->summary['total_calories'] ?? null);
+    }
+
     public function field(string $name, mixed $default = null): mixed
     {
         return $this->summary[$name] ?? $default;
@@ -66,5 +122,10 @@ final class Lap
         if (is_float($v)) return $v;
         if (is_int($v))   return (float) $v;
         return null;
+    }
+
+    private static function asInt(mixed $v): ?int
+    {
+        return is_int($v) ? $v : null;
     }
 }

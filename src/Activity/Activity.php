@@ -15,6 +15,9 @@ final class Activity
      * @param array<int, array<string|int, mixed>> $deviceInfos
      * @param array<int, array<string|int, mixed>> $events
      * @param array<string|int, mixed>|null $summary      raw activity message fields
+     * @param array<string|int, mixed>|null $deviceSettings raw zones_target fields: the max
+     *                                      heart rate, threshold heart rate and FTP the
+     *                                      device was configured with
      */
     public function __construct(
         public readonly array $fileId,
@@ -23,6 +26,7 @@ final class Activity
         public readonly array $deviceInfos,
         public readonly array $events,
         public readonly ?array $summary,
+        public readonly ?array $deviceSettings = null,
     ) {
     }
 

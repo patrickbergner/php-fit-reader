@@ -38,8 +38,13 @@ enum MessageKind: int
     case FieldCapabilities    = 39;
     case FileCreator          = 49;
     case BloodPressure        = 51;
+    case Hrv                  = 78;
     case Hr                   = 132;
     case TimestampCorrelation = 162;
+    case TimeInZone           = 216;
+    case MaxMetData           = 229;
+    case Split                = 312;
+    case SplitSummary         = 313;
 
     public static function tryFromGlobal(int $globalNum): ?self
     {

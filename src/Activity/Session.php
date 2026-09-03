@@ -21,12 +21,17 @@ final class Session
      * @param list<Record>          $records     flattened across all laps for convenience
      * @param list<array{int, int}> $pausedSpans half-open [startSec, endSec] paused ranges from
      *                                            timer events, passed through to the normalizer
+     * @param array<string|int, mixed>|null $timeInZone raw time_in_zone fields for this session:
+     *                                            the zone boundaries and the max/threshold heart
+     *                                            rate, resting heart rate and FTP they were
+     *                                            computed from
      */
     public function __construct(
         public readonly array $summary,
         public readonly array $laps,
         public readonly array $records,
         public readonly array $pausedSpans = [],
+        public readonly ?array $timeInZone = null,
     ) {
     }
 
@@ -34,10 +39,11 @@ final class Session
      * @param list<Lap>             $laps
      * @param list<Record>          $allRecords
      * @param list<array{int, int}> $pausedSpans
+     * @param array<string|int, mixed>|null $timeInZone
      */
-    public static function build(Message $m, array $laps, array $allRecords, array $pausedSpans = []): self
+    public static function build(Message $m, array $laps, array $allRecords, array $pausedSpans = [], ?array $timeInZone = null): self
     {
-        return new self($m->fields, $laps, $allRecords, $pausedSpans);
+        return new self($m->fields, $laps, $allRecords, $pausedSpans, $timeInZone);
     }
 
     public ?string $sport {
@@ -160,6 +166,21 @@ final class Session
         }
     }
 
+    /**
+     * Average speed in metres per second. Falls back to `enhanced_avg_speed`,
+     * which is the only one current Garmin devices write.
+     */
+    public ?float $avgSpeed {
+        get => self::asFloat($this->summary['avg_speed'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_avg_speed'] ?? null);
+    }
+
+    /** Maximum speed in metres per second, with the same enhanced fallback. */
+    public ?float $maxSpeed {
+        get => self::asFloat($this->summary['max_speed'] ?? null)
+            ?? self::asFloat($this->summary['enhanced_max_speed'] ?? null);
+    }
+
     /** Average vertical oscillation in millimetres. */
     public ?float $avgVerticalOscillation {
         get => self::asFloat($this->summary['avg_vertical_oscillation'] ?? null);
@@ -178,6 +199,104 @@ final class Session
     /** Average step length in millimetres. */
     public ?float $avgStepLength {
         get => self::asFloat($this->summary['avg_step_length'] ?? null);
+    }
+
+    /** Average vertical ratio (oscillation ÷ step length), in percent. */
+    public ?float $avgVerticalRatio {
+        get => self::asFloat($this->summary['avg_vertical_ratio'] ?? null);
+    }
+
+    /**
+     * Average left/right ground-contact-time balance, as the percentage spent
+     * on the left foot (so 50.0 is even). Written by a Running Dynamics Pod or
+     * a compatible chest strap.
+     */
+    public ?float $avgStanceTimeBalance {
+        get => self::asFloat($this->summary['avg_stance_time_balance'] ?? null);
+    }
+
+    /** Average respiration rate in breaths per minute. */
+    public ?float $avgRespirationRate {
+        get => self::asFloat($this->summary['enhanced_avg_respiration_rate'] ?? null)
+            ?? self::asFloat($this->summary['avg_respiration_rate'] ?? null);
+    }
+
+    /** Maximum respiration rate in breaths per minute. */
+    public ?float $maxRespirationRate {
+        get => self::asFloat($this->summary['enhanced_max_respiration_rate'] ?? null)
+            ?? self::asFloat($this->summary['max_respiration_rate'] ?? null);
+    }
+
+    /** Minimum respiration rate in breaths per minute. */
+    public ?float $minRespirationRate {
+        get => self::asFloat($this->summary['enhanced_min_respiration_rate'] ?? null)
+            ?? self::asFloat($this->summary['min_respiration_rate'] ?? null);
+    }
+
+    // --- Self-assessment ------------------------------------------------------
+
+    /**
+     * Perceived exertion as the athlete rated it afterwards, 0-100 – i.e. the
+     * familiar 1-10 RPE scale times ten. Unscaled on purpose: this is the raw
+     * field, and the file itself carries no hint that it means tenths.
+     */
+    public ?int $workoutRpe {
+        get {
+            $v = $this->summary['workout_rpe'] ?? null;
+            return is_int($v) ? $v : null;
+        }
+    }
+
+    /**
+     * How the athlete felt afterwards, 0-100 in steps of 25: 0 = very weak,
+     * 50 = normal, 100 = very strong.
+     */
+    public ?int $workoutFeel {
+        get {
+            $v = $this->summary['workout_feel'] ?? null;
+            return is_int($v) ? $v : null;
+        }
+    }
+
+    // --- The device's own training metrics ------------------------------------
+
+    /** Aerobic training effect, 0.0-5.0. */
+    public ?float $totalTrainingEffect {
+        get => self::asFloat($this->summary['total_training_effect'] ?? null);
+    }
+
+    /** Anaerobic training effect, 0.0-5.0. */
+    public ?float $totalAnaerobicTrainingEffect {
+        get => self::asFloat($this->summary['total_anaerobic_training_effect'] ?? null);
+    }
+
+    /** The device's own normalized power in watts, beside any you compute. */
+    public ?int $normalizedPower {
+        get {
+            $v = $this->summary['normalized_power'] ?? null;
+            return is_int($v) ? $v : null;
+        }
+    }
+
+    /** Total mechanical work in joules. */
+    public ?int $totalWork {
+        get {
+            $v = $this->summary['total_work'] ?? null;
+            return is_int($v) ? $v : null;
+        }
+    }
+
+    /** The device's own training-load figure for this session. */
+    public ?float $trainingLoadPeak {
+        get => self::asFloat($this->summary['training_load_peak'] ?? null);
+    }
+
+    /** Name of the activity profile the session was recorded with ("Radfahren"). */
+    public ?string $sportProfileName {
+        get {
+            $v = $this->summary['sport_profile_name'] ?? null;
+            return is_string($v) ? $v : null;
+        }
     }
 
     /**

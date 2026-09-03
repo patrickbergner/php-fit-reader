@@ -45,6 +45,9 @@ final class ActivityReader
         $lapMessages  = [];
         /** @var Message[] $sessionMessages */
         $sessionMessages = [];
+        $zonesTarget  = null;
+        /** @var array<int, array<string|int, mixed>> $timeInZones */
+        $timeInZones  = [];
 
         foreach ($messages as $m) {
             switch ($m->name) {
@@ -80,6 +83,12 @@ final class ActivityReader
                 case 'activity':
                     $activitySum = $m->fields;
                     break;
+                case 'zones_target':
+                    $zonesTarget ??= $m->fields;
+                    break;
+                case 'time_in_zone':
+                    $timeInZones[] = $m->fields;
+                    break;
             }
         }
 
@@ -88,7 +97,7 @@ final class ActivityReader
         }
 
         $pausedSpans = self::pausedSpansFromEvents($events);
-        $sessions = self::assembleSessions($sessionMessages, $lapMessages, $records, $pausedSpans);
+        $sessions = self::assembleSessions($sessionMessages, $lapMessages, $records, $pausedSpans, $timeInZones);
 
         return new Activity(
             fileId:      $fileId,
@@ -97,6 +106,7 @@ final class ActivityReader
             deviceInfos: $devices,
             events:      $events,
             summary:     $activitySum,
+            deviceSettings: $zonesTarget,
         );
     }
 
@@ -105,9 +115,10 @@ final class ActivityReader
      * @param Message[]             $lapMsgs
      * @param Record[]              $records
      * @param list<array{int, int}> $pausedSpans
+     * @param array<int, array<string|int, mixed>> $timeInZones raw time_in_zone messages
      * @return Session[]
      */
-    private static function assembleSessions(array $sessionMsgs, array $lapMsgs, array $records, array $pausedSpans): array
+    private static function assembleSessions(array $sessionMsgs, array $lapMsgs, array $records, array $pausedSpans, array $timeInZones = []): array
     {
         if ($sessionMsgs === []) {
             return [];
@@ -127,7 +138,7 @@ final class ActivityReader
                 static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($records, $lm->fields), self::lapSpans($pausedSpans, $lm->fields)),
                 $lapMsgs,
             );
-            return [Session::build($sm, $laps, $records, $pausedSpans)];
+            return [Session::build($sm, $laps, $records, $pausedSpans, self::timeInZoneFor($timeInZones, $sm->fields, 1))];
         }
 
         // Multi-session: bucket records/laps/pause-spans by session time range.
@@ -154,9 +165,39 @@ final class ActivityReader
                 static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($myRecords, $lm->fields), self::lapSpans($mySpans, $lm->fields)),
                 $myLapMsgs,
             );
-            $sessions[] = Session::build($sm, $myLaps, $myRecords, $mySpans);
+            $sessions[] = Session::build($sm, $myLaps, $myRecords, $mySpans, self::timeInZoneFor($timeInZones, $sm->fields, count($sessionMsgs)));
         }
         return $sessions;
+    }
+
+    /**
+     * The time_in_zone message belonging to one session. A file writes one per
+     * lap plus one per session, told apart by `reference_mesg`; the session ones
+     * are then paired by `reference_index` against the session's `message_index`.
+     * Single-session files that omit the pairing fall back to the only candidate.
+     *
+     * @param array<int, array<string|int, mixed>> $timeInZones
+     * @param array<string|int, mixed>             $sessionFields
+     * @return array<string|int, mixed>|null
+     */
+    private static function timeInZoneFor(array $timeInZones, array $sessionFields, int $sessionCount): ?array
+    {
+        $scoped = array_values(array_filter(
+            $timeInZones,
+            static fn (array $f): bool => ($f['reference_mesg'] ?? null) === 'session',
+        ));
+        if ($scoped === []) {
+            return null;
+        }
+        $index = $sessionFields['message_index'] ?? null;
+        if (is_int($index)) {
+            foreach ($scoped as $fields) {
+                if (($fields['reference_index'] ?? null) === $index) {
+                    return $fields;
+                }
+            }
+        }
+        return ($sessionCount === 1 && count($scoped) === 1) ? $scoped[0] : null;
     }
 
     /**
