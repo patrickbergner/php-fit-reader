@@ -445,13 +445,18 @@ What isn't:
 | [`src`](src/) | library source with the [`FitReader`](src/FitReader.php) entry point |
 | [`tests`](tests/) | unit and integration tests |
 | [`bin`](bin/) | helper scripts |
-| [`resources`](resources/) | additional resources like the FIT Profile XLSX |
+| [`resources`](resources/) | place for Garmin's `Profile.xlsx` when [regenerating the profile](#regenerating-the-fit-profile) (gitignored, not included) |
 | [`resources/samples`](resources/samples/) | put your own, real `.fit` files here for integration test consumption (gitignored) |
 | [`resources/samples/default`](resources/samples/default/) | synthetic integration test files |
 
 ## License
 
-MIT
+MIT – see [LICENSE](LICENSE).
+
+Garmin's FIT SDK is not part of this library. It is under Garmin's own
+[FIT Protocol License Agreement](https://github.com/garmin/fit-sdk-tools/blob/main/LICENSE.txt), which is why its `Profile.xlsx` is
+not shipped here: download it from Garmin if you want to [regenerate the profile](#regenerating-the-fit-profile), and read the
+agreement before you do.
 
 ## For library developers
 
@@ -470,8 +475,7 @@ MIT
 
 This requires the PHP `dom` and `zip` extensions.
 
-The FIT Profile (message metadata, field scales/offsets, enums) is generated from Garmin's [`Profile.xlsx`](https://github.com/garmin/fit-sdk-tools/raw/refs/heads/main/Profile.xlsx) shipped in the [FIT SDK](https://github.com/garmin/fit-sdk-tools).
-
+The FIT Profile (message metadata, field scales/offsets, enums) is generated from Garmin's [`Profile.xlsx`](https://github.com/garmin/fit-sdk-tools/raw/refs/heads/main/Profile.xlsx) shipped in the [FIT SDK](https://github.com/garmin/fit-sdk-tools). The file is not included here, see [License](#license); download it to `resources/`, where it is gitignored.
 
 ```bash
 bin/generate-profile [path/to/Profile.xlsx, defaults to resources/Profile.xlsx]
