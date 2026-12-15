@@ -360,7 +360,7 @@ final class Session
             $first ??= $t;
             $last = $t;
         }
-        return ($first !== null && $last !== null && $last >= $first) ? (float) ($last - $first) : null;
+        return ($first !== null && $last >= $first) ? (float) ($last - $first) : null;
     }
 
     public function field(string $name, mixed $default = null): mixed
