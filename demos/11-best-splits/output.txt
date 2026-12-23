@@ -8,7 +8,7 @@ Total: 12.00 km in 65:38  (avg 5:28/km)
   ────────────────────────────────────────────
   400 m       1:40     4:10/km    5:00 into the run
   1 km        4:10     4:10/km    5:00 into the run
-  5 km        24:05    4:49/km    31:00 into the run
+  5 km        24:06    4:49/km    30:57 into the run
   10 km       55:30    5:33/km    0:30 into the run
 
 (Each effort covers at least that distance — the window snaps to record boundaries.)

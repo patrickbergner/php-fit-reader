@@ -10,7 +10,7 @@ $session = FitReader::activity(DEMO_FIT_PATH)->sessions[0];
 
 demo_title('13', 'Elevation & grade profile');
 
-// altitude() + the cumulative distance() give you an elevation profile without
+// altitude + the cumulative distance give you an elevation profile without
 // any export. Raw GPS altitude is noisy, so we resample it onto fixed distance
 // bins — that gives a clean profile to read grades from and to draw.
 

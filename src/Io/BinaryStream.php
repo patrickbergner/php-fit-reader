@@ -21,6 +21,9 @@ final class BinaryStream
     private int $position = 0;
     private Crc16 $runningCrc;
 
+    /** Bytes that peek() has fetched and no read has consumed yet. */
+    private string $ahead = '';
+
     /** @param resource $handle */
     public function __construct($handle, ?Crc16 $crc = null)
     {
@@ -65,20 +68,8 @@ final class BinaryStream
         if ($n <= 0) {
             return '';
         }
-        $buf = '';
-        $remaining = $n;
-        while ($remaining > 0) {
-            $chunk = fread($this->handle, $remaining);
-            if ($chunk === false || $chunk === '') {
-                throw new InvalidFileException(
-                    "Unexpected end of FIT stream at byte {$this->position} (wanted {$n}, got " . strlen($buf) . ')'
-                );
-            }
-            $buf .= $chunk;
-            $remaining -= strlen($chunk);
-        }
+        $buf = $this->readRaw($n);
         $this->runningCrc->update($buf);
-        $this->position += $n;
         return $buf;
     }
 
@@ -89,8 +80,11 @@ final class BinaryStream
     public function readRaw(int $n): string
     {
         $buf = '';
-        $remaining = $n;
-        while ($remaining > 0) {
+        if ($this->ahead !== '') {
+            $buf         = substr($this->ahead, 0, $n);
+            $this->ahead = substr($this->ahead, $n);
+        }
+        while (($remaining = $n - strlen($buf)) > 0) {
             $chunk = fread($this->handle, $remaining);
             if ($chunk === false || $chunk === '') {
                 throw new InvalidFileException(
@@ -98,10 +92,25 @@ final class BinaryStream
                 );
             }
             $buf .= $chunk;
-            $remaining -= strlen($chunk);
         }
         $this->position += $n;
         return $buf;
+    }
+
+    /**
+     * The next $n bytes without consuming them — fewer when the stream ends
+     * before that.
+     */
+    public function peek(int $n): string
+    {
+        while (($remaining = $n - strlen($this->ahead)) > 0) {
+            $chunk = fread($this->handle, $remaining);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            $this->ahead .= $chunk;
+        }
+        return substr($this->ahead, 0, $n);
     }
 
     public function u8(): int

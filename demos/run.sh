@@ -34,8 +34,8 @@ for dir in */; do
     out="${dir}output.txt"
 
     echo "${name}"
-    "$PHP_BIN" "$demo" 2>&1 1> "$out"
-    status=${PIPESTATUS[0]}
+    "$PHP_BIN" "$demo" > "$out" 2>&1
+    status=$?
 
     if [ "$status" -eq 0 ]; then
         ok=$((ok + 1))

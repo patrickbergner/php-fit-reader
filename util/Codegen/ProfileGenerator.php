@@ -211,15 +211,18 @@ final class ProfileGenerator
         return self::baseTypeByName($underlying);
     }
 
+    /** Types whose name the decoder needs beside the base type: the ones listed in the Types sheet, and `bool`. */
     private function isNamedType(string $fieldType): bool
     {
-        return $fieldType !== '' && self::baseTypeByName($fieldType) === null && isset($this->typeBase[$fieldType]);
+        return $fieldType === 'bool'
+            || ($fieldType !== '' && self::baseTypeByName($fieldType) === null && isset($this->typeBase[$fieldType]));
     }
 
     private static function baseTypeByName(string $name): ?BaseType
     {
         return match ($name) {
             'enum'    => BaseType::Enum,
+            'bool'    => BaseType::Enum, // no entry in the Types sheet: 0, 1 or invalid
             'sint8'   => BaseType::Sint8,
             'uint8'   => BaseType::Uint8,
             'sint16'  => BaseType::Sint16,

@@ -13,9 +13,10 @@ use Emontis\FitReader\Activity\Session;
  * each session is a single <trkseg>. Sensor data is surfaced via the
  * standard Garmin `TrackPointExtension/v1` namespace (atemp, wtemp,
  * depth, hr, cad — emitted in schema order) plus a bare <power> element
- * which Strava / Garmin Connect / RideWithGPS all recognize. Two derived
- * sibling elements `<speed_kmh>` and `<pace_min_per_km>` carry GPS-based
- * speed and pace whenever the input records carry those fields.
+ * which Strava / Garmin Connect / RideWithGPS all recognize. Derived fields
+ * follow as sibling elements in our own `fitr` namespace, named after the
+ * field: `speed_kmh`, `pace_min_per_km` and the normalizer's two counters
+ * whenever the input records carry them, plus any passed to the constructor.
  *
  * The caller controls which records are written per session via the
  * `$resolveRecords` callback (`fn(Session): iterable<Record>`). Default
@@ -31,12 +32,26 @@ final class GpxWriter
     /** Our own namespace for derived/custom fields that the GPX 1.1 XSD doesn't cover. */
     public const NS_FITR    = 'https://emontis.com/xmlschemas/fit-reader/v1';
 
+    /** @var list<array{string, string}> record fields, each with the name of its `fitr` element */
+    private array $derivedElements = [];
+
+    /**
+     * @param list<string> $derivedFields further record fields to write as `fitr` elements
+     */
+    public function __construct(array $derivedFields = [])
+    {
+        $fields = ['speed_kmh', 'pace_min_per_km', ...$derivedFields, 'active_seconds', 'elapsed_seconds'];
+        foreach (array_unique($fields) as $field) {
+            $this->derivedElements[] = [$field, XmlFormat::elementName($field)];
+        }
+    }
+
     /**
      * @param (callable(Session): iterable<Record>)|null $resolveRecords
      */
     public function toString(Activity $activity, ?string $name = null, ?callable $resolveRecords = null): string
     {
-        $name ??= $this->defaultName($activity);
+        $name = XmlFormat::text($name ?? $this->defaultName($activity));
         $resolveRecords ??= static fn (Session $s): array => $s->records;
 
         $xml = new \XMLWriter();
@@ -62,18 +77,19 @@ final class GpxWriter
         $xml->writeElement('name', $name);
         $created = $activity->timeCreated;
         if ($created !== null) {
-            $xml->writeElement('time', $created->format('Y-m-d\TH:i:s\Z'));
+            $xml->writeElement('time', XmlFormat::time($created));
         }
         $xml->endElement();
 
         foreach ($activity->sessions as $i => $session) {
+            $sport = $session->sport === null ? null : XmlFormat::text($session->sport);
             $xml->startElement('trk');
             $xml->writeElement(
                 'name',
-                sprintf('%s — session %d (%s)', $name, $i + 1, $session->sport ?? 'unknown'),
+                sprintf('%s — session %d (%s)', $name, $i + 1, $sport ?? 'unknown'),
             );
-            if ($session->sport !== null) {
-                $xml->writeElement('type', $session->sport);
+            if ($sport !== null) {
+                $xml->writeElement('type', $sport);
             }
 
             $xml->startElement('trkseg');
@@ -111,38 +127,40 @@ final class GpxWriter
     private function writeTrackPoint(\XMLWriter $xml, Record $r, float $lat, float $lng): void
     {
         $xml->startElement('trkpt');
-        $xml->writeAttribute('lat', self::fmtCoord($lat));
-        $xml->writeAttribute('lon', self::fmtCoord($lng));
+        $xml->writeAttribute('lat', XmlFormat::coord($lat));
+        $xml->writeAttribute('lon', XmlFormat::coord($lng));
 
         $alt = $r->altitude;
         if ($alt !== null) {
-            $xml->writeElement('ele', self::fmtFloat($alt, 2));
+            $xml->writeElement('ele', XmlFormat::number($alt, 2));
         }
         $ts = $r->timestamp;
         if ($ts !== null) {
-            $xml->writeElement('time', $ts->format('Y-m-d\TH:i:s\Z'));
+            $xml->writeElement('time', XmlFormat::time($ts));
         }
 
         // TrackPointExtension v1 fields (atemp, wtemp, depth, hr, cad), then
-        // <power> and the derived <speed_kmh> / <pace_min_per_km> plus the
-        // normalized-timeline counters <active_seconds> / <elapsed_seconds> as
-        // separate sibling extensions. wtemp isn't present in the FIT record
-        // message so it's never emitted; the counters appear only on normalized
-        // records.
-        $atemp    = $r->temperature;
-        $depth    = $r->depth;
-        $hr       = $r->heartRate;
-        $cad      = $r->cadence;
-        $power    = $r->power;
-        $speedKmh = self::asFloat($r->field('speed_kmh'));
-        $paceMpk  = self::asFloat($r->field('pace_min_per_km'));
-        $active   = self::asInt($r->field('active_seconds'));
-        $elapsed  = self::asInt($r->field('elapsed_seconds'));
+        // <power> and the derived fields (speed, pace, the normalized-timeline
+        // counters, …) as separate sibling extensions. wtemp isn't present in
+        // the FIT record message so it's never emitted; the counters appear
+        // only on normalized records. A heart rate of 0 means "no signal" and
+        // isn't valid under the TrackPointExtension schema.
+        $atemp   = $r->temperature;
+        $depth   = $r->depth;
+        $hr      = $r->heartRate > 0 ? $r->heartRate : null;
+        $cad     = $r->cadence;
+        $power   = $r->power;
+        $derived = [];
+        foreach ($this->derivedElements as [$field, $element]) {
+            $value = XmlFormat::value($r->field($field));
+            if ($value !== null) {
+                $derived[] = [$element, $value];
+            }
+        }
 
-        $hasTpx     = $atemp !== null || $depth !== null || $hr !== null || $cad !== null;
-        $hasPower   = $power !== null;
-        $hasDerived = $speedKmh !== null || $paceMpk !== null || $active !== null || $elapsed !== null;
-        if (!$hasTpx && !$hasPower && !$hasDerived) {
+        $hasTpx   = $atemp !== null || $depth !== null || $hr !== null || $cad !== null;
+        $hasPower = $power !== null;
+        if (!$hasTpx && !$hasPower && $derived === []) {
             $xml->endElement(); // trkpt
             return;
         }
@@ -151,7 +169,7 @@ final class GpxWriter
         if ($hasTpx) {
             $xml->startElement('gpxtpx:TrackPointExtension');
             if ($atemp !== null) $xml->writeElement('gpxtpx:atemp', (string) $atemp);
-            if ($depth !== null) $xml->writeElement('gpxtpx:depth', self::fmtFloat($depth, 2));
+            if ($depth !== null) $xml->writeElement('gpxtpx:depth', XmlFormat::number($depth, 2));
             if ($hr !== null)    $xml->writeElement('gpxtpx:hr',    (string) $hr);
             if ($cad !== null)   $xml->writeElement('gpxtpx:cad',   (string) $cad);
             $xml->endElement();
@@ -165,17 +183,8 @@ final class GpxWriter
         if ($hasPower) {
             $xml->writeElement('power', (string) $power);
         }
-        if ($speedKmh !== null) {
-            $xml->writeElementNs('fitr', 'speed_kmh', null, self::fmtFloat($speedKmh, 2));
-        }
-        if ($paceMpk !== null) {
-            $xml->writeElementNs('fitr', 'pace_min_per_km', null, self::fmtFloat($paceMpk, 2));
-        }
-        if ($active !== null) {
-            $xml->writeElementNs('fitr', 'active_seconds', null, (string) $active);
-        }
-        if ($elapsed !== null) {
-            $xml->writeElementNs('fitr', 'elapsed_seconds', null, (string) $elapsed);
+        foreach ($derived as [$element, $value]) {
+            $xml->writeElementNs('fitr', $element, null, $value);
         }
         $xml->endElement(); // extensions
 
@@ -187,34 +196,5 @@ final class GpxWriter
         $sport = isset($activity->sessions[0]) ? ($activity->sessions[0]->sport ?? 'activity') : 'activity';
         $when  = $activity->timeCreated?->format('Y-m-d H:i') ?? '';
         return trim(sprintf('%s %s', ucfirst($sport), $when));
-    }
-
-    private static function fmtCoord(float $v): string
-    {
-        // 8 decimals fully preserves the FIT semicircle resolution (~1 cm step).
-        return rtrim(rtrim(sprintf('%.8f', $v), '0'), '.');
-    }
-
-    private static function fmtFloat(float $v, int $decimals): string
-    {
-        $s = sprintf('%.' . $decimals . 'f', $v);
-        if (str_contains($s, '.')) {
-            $s = rtrim(rtrim($s, '0'), '.');
-        }
-        return $s === '' || $s === '-' ? '0' : $s;
-    }
-
-    private static function asFloat(mixed $v): ?float
-    {
-        if (is_float($v)) return $v;
-        if (is_int($v))   return (float) $v;
-        return null;
-    }
-
-    private static function asInt(mixed $v): ?int
-    {
-        if (is_int($v))   return $v;
-        if (is_float($v)) return (int) round($v);
-        return null;
     }
 }

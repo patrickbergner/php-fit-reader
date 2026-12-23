@@ -7,6 +7,7 @@ namespace Emontis\FitReader\Activity;
 use Emontis\FitReader\Exception\InvalidFileException;
 use Emontis\FitReader\Io\BinaryStream;
 use Emontis\FitReader\Message\Message;
+use Emontis\FitReader\Message\MessageKind;
 use Emontis\FitReader\Protocol\Decoder;
 
 /**
@@ -17,21 +18,52 @@ use Emontis\FitReader\Protocol\Decoder;
  * write the session/lap summaries up front before the records. To handle
  * both, we gather messages by type in a single pass, then split records
  * and laps across sessions by start_time / total_elapsed_time range.
+ *
+ * A file without a session message (from a recording that was never finished,
+ * say) still yields one session holding all of its records.
  */
 final class ActivityReader
 {
+    /**
+     * Read an activity file. If several FIT files are chained in it, the
+     * activity has the sessions, devices and events of all the activity files
+     * among them; everything else describes the first one.
+     */
     public static function read(string $path, bool $verifyCrc = true): Activity
     {
         $stream  = BinaryStream::fromPath($path);
         $decoder = new Decoder($stream, verifyCrc: $verifyCrc);
         try {
-            return self::buildFrom($decoder->messages());
+            $files    = $decoder->files();
+            $activity = self::buildFrom($files->current());
+            for ($files->next(); $files->valid(); $files->next()) {
+                // The first message of a file is its file_id. Other kinds of
+                // files in the chain are no part of the activity.
+                $messages = $files->current();
+                if ($messages->valid() && $messages->current()->get('type') === 'activity') {
+                    $activity = self::append($activity, self::buildFrom($messages));
+                }
+            }
+            return $activity;
         } finally {
             $stream->close();
         }
     }
 
-    /** @param iterable<Message> $messages */
+    private static function append(Activity $activity, Activity $next): Activity
+    {
+        return new Activity(
+            fileId:      $activity->fileId,
+            fileCreator: $activity->fileCreator,
+            sessions:    [...$activity->sessions, ...$next->sessions],
+            deviceInfos: [...$activity->deviceInfos, ...$next->deviceInfos],
+            events:      [...$activity->events, ...$next->events],
+            summary:     $activity->summary,
+            deviceSettings: $activity->deviceSettings,
+        );
+    }
+
+    /** @param iterable<Message> $messages the messages of one FIT file */
     public static function buildFrom(iterable $messages): Activity
     {
         $fileId       = null;
@@ -45,6 +77,7 @@ final class ActivityReader
         $lapMessages  = [];
         /** @var Message[] $sessionMessages */
         $sessionMessages = [];
+        $sport        = null;
         $zonesTarget  = null;
         /** @var array<int, array<string|int, mixed>> $timeInZones */
         $timeInZones  = [];
@@ -83,6 +116,9 @@ final class ActivityReader
                 case 'activity':
                     $activitySum = $m->fields;
                     break;
+                case 'sport':
+                    $sport ??= $m->fields;
+                    break;
                 case 'zones_target':
                     $zonesTarget ??= $m->fields;
                     break;
@@ -96,6 +132,9 @@ final class ActivityReader
             throw new InvalidFileException('FIT file has no file_id message');
         }
 
+        if ($sessionMessages === [] && $records !== []) {
+            $sessionMessages[] = self::sessionFromRecords($records, $sport ?? $lapMessages[0]->fields ?? []);
+        }
         $pausedSpans = self::pausedSpansFromEvents($events);
         $sessions = self::assembleSessions($sessionMessages, $lapMessages, $records, $pausedSpans, $timeInZones);
 
@@ -107,6 +146,41 @@ final class ActivityReader
             events:      $events,
             summary:     $activitySum,
             deviceSettings: $zonesTarget,
+        );
+    }
+
+    /**
+     * Stand-in for a missing session message, with the few fields the records
+     * can vouch for: start, end and the distance covered. The sport comes from
+     * $sport, the `sport` message or a lap.
+     *
+     * @param non-empty-array<Record>  $records
+     * @param array<string|int, mixed> $sport
+     */
+    private static function sessionFromRecords(array $records, array $sport): Message
+    {
+        $start = $end = $distance = null;
+        foreach ($records as $r) {
+            $time = $r->timestamp;
+            if ($time !== null) {
+                $start = $start === null ? $time : min($start, $time);
+                $end   = $end === null ? $time : max($end, $time);
+            }
+            $distance = $r->distance ?? $distance;
+        }
+        $fields = [
+            'start_time'         => $start,
+            'timestamp'          => $end,
+            'total_elapsed_time' => $start !== null ? (float) ($end->getTimestamp() - $start->getTimestamp()) : null,
+            'total_distance'     => $distance,
+            'sport'              => $sport['sport'] ?? null,
+            'sub_sport'          => $sport['sub_sport'] ?? null,
+        ];
+        return new Message(
+            MessageKind::Session->value,
+            'session',
+            array_filter($fields, static fn (mixed $v): bool => $v !== null),
+            MessageKind::Session,
         );
     }
 
@@ -134,40 +208,45 @@ final class ActivityReader
         // goes to it.
         if (count($sessionMsgs) === 1) {
             $sm   = $sessionMsgs[0];
-            $laps = array_map(
-                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($records, $lm->fields), self::lapSpans($pausedSpans, $lm->fields)),
-                $lapMsgs,
-            );
+            $laps = self::buildLaps($lapMsgs, $records, $pausedSpans);
             return [Session::build($sm, $laps, $records, $pausedSpans, self::timeInZoneFor($timeInZones, $sm->fields, 1))];
         }
 
         // Multi-session: bucket records/laps/pause-spans by session time range.
         $sessions = [];
-        foreach ($sessionMsgs as $sm) {
-            $start = self::ts($sm->fields['start_time'] ?? null);
-            $end   = $start + (int) self::secondsField($sm->fields['total_elapsed_time'] ?? null);
-            $myRecords = array_values(array_filter(
-                $records,
-                static function (Record $r) use ($start, $end): bool {
-                    $ts = $r->timestamp?->getTimestamp();
-                    return $ts !== null && $ts >= $start && $ts <= $end;
-                },
-            ));
-            $mySpans = self::spansInRange($pausedSpans, $start, $end);
+        $ranges   = TimeRange::ofSummaries(array_map(static fn (Message $m): array => $m->fields, $sessionMsgs));
+        foreach ($sessionMsgs as $i => $sm) {
+            $range     = $ranges[$i];
+            $myRecords = $range?->recordsOf($records) ?? [];
+            $mySpans   = $range?->spansOf($pausedSpans) ?? [];
             $myLapMsgs = array_values(array_filter(
                 $lapMsgs,
-                static function (Message $lm) use ($start, $end): bool {
-                    $ls = self::ts($lm->fields['start_time'] ?? null);
-                    return $ls >= $start && $ls <= $end;
+                static function (Message $lm) use ($range): bool {
+                    $start = $lm->fields['start_time'] ?? null;
+                    return $start instanceof \DateTimeImmutable && $range !== null && $range->contains($start);
                 },
             ));
-            $myLaps = array_map(
-                static fn (Message $lm) => Lap::fromMessage($lm, self::recordsInRange($myRecords, $lm->fields), self::lapSpans($mySpans, $lm->fields)),
-                $myLapMsgs,
-            );
+            $myLaps     = self::buildLaps($myLapMsgs, $myRecords, $mySpans);
             $sessions[] = Session::build($sm, $myLaps, $myRecords, $mySpans, self::timeInZoneFor($timeInZones, $sm->fields, count($sessionMsgs)));
         }
         return $sessions;
+    }
+
+    /**
+     * @param list<Message>         $lapMsgs in start order
+     * @param Record[]              $records
+     * @param list<array{int, int}> $pausedSpans
+     * @return list<Lap>
+     */
+    private static function buildLaps(array $lapMsgs, array $records, array $pausedSpans): array
+    {
+        $laps   = [];
+        $ranges = TimeRange::ofSummaries(array_map(static fn (Message $m): array => $m->fields, $lapMsgs));
+        foreach ($lapMsgs as $i => $lm) {
+            $range  = $ranges[$i];
+            $laps[] = Lap::fromMessage($lm, $range?->recordsOf($records) ?? [], $range?->spansOf($pausedSpans) ?? []);
+        }
+        return $laps;
     }
 
     /**
@@ -201,31 +280,9 @@ final class ActivityReader
     }
 
     /**
-     * @param Record[]                $records
-     * @param array<string|int,mixed> $lapFields
-     * @return list<Record>
-     */
-    private static function recordsInRange(array $records, array $lapFields): array
-    {
-        $start = self::ts($lapFields['start_time'] ?? null);
-        if ($start === 0) {
-            return [];
-        }
-        $duration = (int) self::secondsField($lapFields['total_elapsed_time'] ?? null);
-        $end = $start + max($duration, 1);
-        return array_values(array_filter(
-            $records,
-            static function (Record $r) use ($start, $end): bool {
-                $ts = $r->timestamp?->getTimestamp();
-                return $ts !== null && $ts >= $start && $ts <= $end;
-            },
-        ));
-    }
-
-    /**
-     * Pair `timer` stop/stop_all → start events into half-open [stopSec, startSec]
-     * paused spans. Consecutive stops collapse to the first; an unmatched trailing
-     * stop (the activity-end stop) is dropped.
+     * Pair `timer` stop → start events into half-open [stopSec, startSec] paused
+     * spans; all four kinds of stop count. Consecutive stops collapse to the
+     * first; an unmatched trailing stop (the activity-end stop) is dropped.
      *
      * @param array<int, array<string|int, mixed>> $events
      * @return list<array{int, int}>
@@ -249,7 +306,7 @@ final class ActivityReader
             if ($when === 0) {
                 continue;
             }
-            if ($type === 'stop' || $type === 'stop_all') {
+            if (in_array($type, ['stop', 'stop_all', 'stop_disable', 'stop_disable_all'], true)) {
                 $pauseStart ??= $when;
             } elseif ($type === 'start') {
                 if ($pauseStart !== null && $when > $pauseStart) {
@@ -261,47 +318,8 @@ final class ActivityReader
         return $spans;
     }
 
-    /**
-     * The paused spans overlapping the half-open second range [$start, $end).
-     *
-     * @param list<array{int, int}> $spans
-     * @return list<array{int, int}>
-     */
-    private static function spansInRange(array $spans, int $start, int $end): array
-    {
-        return array_values(array_filter(
-            $spans,
-            static fn (array $s): bool => $s[0] < $end && $s[1] > $start,
-        ));
-    }
-
-    /**
-     * The paused spans overlapping a lap's time range (start_time +
-     * total_elapsed_time), mirroring {@see recordsInRange()}'s range math.
-     *
-     * @param list<array{int, int}>   $spans
-     * @param array<string|int,mixed> $lapFields
-     * @return list<array{int, int}>
-     */
-    private static function lapSpans(array $spans, array $lapFields): array
-    {
-        $start = self::ts($lapFields['start_time'] ?? null);
-        if ($start === 0) {
-            return [];
-        }
-        $duration = (int) self::secondsField($lapFields['total_elapsed_time'] ?? null);
-        $end = $start + max($duration, 1);
-        return self::spansInRange($spans, $start, $end);
-    }
-
     private static function ts(mixed $v): int
     {
         return $v instanceof \DateTimeImmutable ? $v->getTimestamp() : 0;
-    }
-
-    private static function secondsField(mixed $v): float
-    {
-        if (is_float($v) || is_int($v)) return (float) $v;
-        return 0.0;
     }
 }

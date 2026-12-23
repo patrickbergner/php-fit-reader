@@ -1473,7 +1473,7 @@ final class Scenarios
         ];
         // local_timestamp is the same instant expressed in local wall-clock,
         // stored as FIT seconds (no profile date_time conversion), so the
-        // decoder leaves it an int and Activity::utcOffsetSeconds() can recover it.
+        // decoder leaves it an int and Activity::$utcOffsetSeconds can recover it.
         if ($utcOffsetSec !== 0) {
             $fields['local_timestamp'] = ($end->getTimestamp() - FitTimestamp::FIT_EPOCH_OFFSET) + $utcOffsetSec;
         }

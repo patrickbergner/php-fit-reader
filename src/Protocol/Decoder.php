@@ -21,7 +21,9 @@ use Emontis\FitReader\Value\ValueDecoder;
  *
  *     foreach (new Decoder($stream)->messages() as $message) { … }
  *
- * Yields profile-resolved Message objects. Verifies header and file CRC.
+ * Yields profile-resolved Message objects. Verifies header and file CRC. FIT
+ * files may be chained back to back in one stream: messages() runs through all
+ * of them, files() keeps them apart.
  */
 final class Decoder
 {
@@ -29,12 +31,34 @@ final class Decoder
     private const FIELD_DESCRIPTION_GLOBAL_NUM   = 206;
 
     /**
-     * Developer (Connect IQ) field descriptions seen so far, keyed
-     * "developerDataIndex:fieldDefNumber".
+     * Profile types whose named values are bits, masks, offsets or range limits
+     * within a number, not labels for a whole one. A left_right_balance of 128
+     * is "0 %, right side", not the word "right" — so these stay integers.
+     */
+    private const FLAG_TYPES = [
+        'activity_class', 'ant_channel_id', 'attitude_validity', 'auto_activity_detect',
+        'connectivity_capabilities', 'course_capabilities', 'file_flags',
+        'language_bits_0', 'language_bits_1', 'language_bits_2', 'language_bits_3', 'language_bits_4',
+        'left_right_balance', 'left_right_balance_100', 'local_date_time', 'message_index',
+        'sport_bits_0', 'sport_bits_1', 'sport_bits_2', 'sport_bits_3', 'sport_bits_4', 'sport_bits_5', 'sport_bits_6',
+        'supported_exd_screen_layouts', 'user_local_id', 'workout_capabilities', 'workout_hr', 'workout_power',
+    ];
+
+    /**
+     * Developer (Connect IQ) field descriptions seen so far in the current
+     * file, keyed "developerDataIndex:fieldDefNumber".
      *
-     * @var array<string, array{name: string, baseType: BaseType, scale: ?int, offset: ?int, units: ?string}>
+     * @var array<string, array{name: ?string, baseType: BaseType, scale: ?int, offset: ?int, units: ?string}>
      */
     private array $devFieldDescriptions = [];
+
+    /**
+     * Keys given to developer fields so far, per global message number and
+     * "developerDataIndex:fieldDefNumber" — see {@see devFieldKey()}.
+     *
+     * @var array<int, array<string, string>>
+     */
+    private array $devFieldKeys = [];
 
     public function __construct(
         private readonly BinaryStream $stream,
@@ -43,9 +67,51 @@ final class Decoder
     ) {
     }
 
-    /** @return \Generator<int, Message, mixed, FileHeader> */
+    /**
+     * Every message in the stream, file after file. Returns the header of the
+     * first file.
+     *
+     * @return \Generator<int, Message, mixed, ?FileHeader>
+     */
     public function messages(): \Generator
     {
+        $header = null;
+        foreach ($this->files() as $messages) {
+            foreach ($messages as $message) {
+                yield $message;
+            }
+            $header ??= $messages->getReturn();
+        }
+        return $header;
+    }
+
+    /**
+     * The files chained in the stream, each as a generator of its messages.
+     * Messages left unread are skipped when moving on to the next file.
+     *
+     * @return \Generator<int, \Generator<int, Message, mixed, FileHeader>>
+     */
+    public function files(): \Generator
+    {
+        do {
+            $messages = $this->fileMessages();
+            yield $messages;
+            while ($messages->valid()) {
+                $messages->next();
+            }
+            // Whatever follows a file is either the header of another one or
+            // no FIT data at all (padding, say), which is ignored.
+        } while (substr($this->stream->peek(12), 8) === '.FIT');
+    }
+
+    /** @return \Generator<int, Message, mixed, FileHeader> */
+    private function fileMessages(): \Generator
+    {
+        // Nothing carries over from one file to the next.
+        $this->stream->runningCrc()->reset();
+        $this->devFieldDescriptions = [];
+        $this->devFieldKeys         = [];
+
         $header   = FileHeader::readFrom($this->stream, $this->verifyCrc);
         $dataEnd  = $this->stream->position() + $header->dataSize;
         $defs     = []; // localType => MessageDefinition
@@ -78,12 +144,16 @@ final class Decoder
         }
 
         // Trailing 2-byte file CRC — read WITHOUT updating the running CRC.
-        $expected = $this->stream->runningCrc()->value();
-        $crcBytes = $this->stream->readRaw(2);
-        $actual   = ord($crcBytes[0]) | (ord($crcBytes[1]) << 8);
-
-        if ($this->verifyCrc && $actual !== $expected) {
-            throw new CrcMismatchException('file', $expected, $actual);
+        if ($this->verifyCrc) {
+            $expected = $this->stream->runningCrc()->value();
+            $crcBytes = $this->stream->readRaw(2);
+            $actual   = ord($crcBytes[0]) | (ord($crcBytes[1]) << 8);
+            if ($actual !== $expected) {
+                throw new CrcMismatchException('file', $expected, $actual);
+            }
+        } else {
+            // Nobody looks at it, so it may just as well be missing.
+            $this->stream->readRaw(strlen($this->stream->peek(2)));
         }
 
         return $header;
@@ -183,11 +253,8 @@ final class Decoder
         foreach ($def->devFields as $dev) {
             $raw  = $this->stream->read($dev->size);
             $desc = $this->devFieldDescriptions["{$dev->devDataIndex}:{$dev->fieldNum}"] ?? null;
-            if ($desc === null) {
-                $fields["dev_field_{$dev->fieldNum}"] = $raw;
-                continue;
-            }
-            $fields[$desc['name']] = $this->decodeDevField($raw, $desc, $def->littleEndian);
+            $key  = $this->devFieldKey($def->globalNum, $dev, $desc['name'] ?? null);
+            $fields[$key] = $desc === null ? $raw : $this->decodeDevField($raw, $desc, $def->littleEndian);
         }
 
         $this->collapsePosition($fields);
@@ -199,6 +266,33 @@ final class Decoder
             kind: MessageKind::tryFromGlobal($def->globalNum),
         );
         return [$message, $newTs];
+    }
+
+    /**
+     * The key of a developer field in {@see Message::$fields}: its declared
+     * name, or `dev_field_N` if it has none. Native fields always keep their
+     * names, so a developer field named like one becomes `dev_<name>`. Where
+     * several developer fields of a message share a name, the first one gets it
+     * and the others add their developer index: `dev_<index>_<name>`.
+     */
+    private function devFieldKey(int $globalNum, DevFieldDefinition $dev, ?string $name): string
+    {
+        $id = "{$dev->devDataIndex}:{$dev->fieldNum}";
+        if (isset($this->devFieldKeys[$globalNum][$id])) {
+            return $this->devFieldKeys[$globalNum][$id];
+        }
+
+        $label  = $name ?? "field_{$dev->fieldNum}";
+        $native = $name === null || Profile::isNativeField($globalNum, $name);
+        $taken  = $this->devFieldKeys[$globalNum] ?? [];
+        $key    = $native ? "dev_{$label}" : $label;
+        if (in_array($key, $taken, true)) {
+            $key = "dev_{$dev->devDataIndex}_{$label}";
+        }
+        if (in_array($key, $taken, true)) {
+            $key = "dev_{$dev->devDataIndex}_{$label}_{$dev->fieldNum}"; // one app, one name, two fields
+        }
+        return $this->devFieldKeys[$globalNum][$id] = $key;
     }
 
     /**
@@ -220,12 +314,20 @@ final class Decoder
         }
 
         $name   = $message->fields['field_name'] ?? null;
+        $name   = is_string($name) && $name !== '' ? $name : null;
         $scale  = $message->fields['scale'] ?? null;
         $offset = $message->fields['offset'] ?? null;
         $units  = $message->fields['units'] ?? null;
 
-        $this->devFieldDescriptions["{$devIdx}:{$fieldNum}"] = [
-            'name'     => is_string($name) && $name !== '' ? $name : "dev_field_{$fieldNum}",
+        // A new name needs a new key; a repeated description must keep the old one.
+        $id = "{$devIdx}:{$fieldNum}";
+        if (($this->devFieldDescriptions[$id]['name'] ?? null) !== $name) {
+            foreach (array_keys($this->devFieldKeys) as $globalNum) {
+                unset($this->devFieldKeys[$globalNum][$id]);
+            }
+        }
+        $this->devFieldDescriptions[$id] = [
+            'name'     => $name,
             'baseType' => $baseType,
             'scale'    => is_int($scale) ? $scale : null,
             'offset'   => is_int($offset) ? $offset : null,
@@ -251,23 +353,24 @@ final class Decoder
 
     /**
      * Decode one developer field's raw bytes using its description, applying
-     * scale/offset to numeric values the way native profile fields are.
+     * scale/offset to numeric values the way native profile fields are: each
+     * element of an array on its own, and always as a float, whatever the value.
      *
-     * @param array{name: string, baseType: BaseType, scale: ?int, offset: ?int, units: ?string} $desc
+     * @param array{name: ?string, baseType: BaseType, scale: ?int, offset: ?int, units: ?string} $desc
      */
     private function decodeDevField(string $raw, array $desc, bool $littleEndian): mixed
     {
-        $value = ValueDecoder::decode($raw, $desc['baseType'], $littleEndian);
-        if (!is_int($value) && !is_float($value)) {
-            return $value; // strings / arrays / null pass through unscaled
+        $value  = ValueDecoder::decode($raw, $desc['baseType'], $littleEndian);
+        $scale  = (float) ($desc['scale'] ?? 1);
+        $offset = (float) ($desc['offset'] ?? 0);
+        if ($scale === 0.0) {
+            $scale = 1.0;
         }
-        if ($desc['scale'] !== null && $desc['scale'] !== 0) {
-            $value = $value / $desc['scale'];
+        if ($scale === 1.0 && $offset === 0.0) {
+            return $value;
         }
-        if ($desc['offset'] !== null) {
-            $value -= $desc['offset'];
-        }
-        return $value;
+        $apply = static fn (mixed $v): mixed => is_int($v) || is_float($v) ? $v / $scale - $offset : $v;
+        return is_array($value) ? array_map($apply, $value) : $apply($value);
     }
 
     /**
@@ -309,9 +412,13 @@ final class Decoder
             return Semicircles::degreesOf($value);
         }
 
+        if ($f->typeName === 'bool' && is_int($value)) {
+            return $value !== 0;
+        }
+
         // Enum mapping (string label) when the field type is a known FIT
         // type and the value is an integer.
-        if ($f->typeName !== null && is_int($value)) {
+        if ($f->typeName !== null && is_int($value) && !in_array($f->typeName, self::FLAG_TYPES, true)) {
             $label = Profile::enumLabel($f->typeName, $value);
             if ($label !== null) {
                 return $label;

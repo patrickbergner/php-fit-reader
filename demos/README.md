@@ -21,12 +21,12 @@ The tour builds up the way you'd actually use the library: read the file into ty
 | Dir | Shows |
 |---|---|
 | [`01-quick-start`](01-quick-start/demo.php) | `FitReader::activity()`; sport, distance, duration |
-| [`02-eager-reading`](02-eager-reading/demo.php) | iterate `sessions → records`; `Record` accessors, `position()`/`GeoPoint`, `heartRate()` |
+| [`02-eager-reading`](02-eager-reading/demo.php) | iterate `sessions → records`; `Record` accessors, `position`/`GeoPoint`, `heartRate` |
 | [`03-streaming`](03-streaming/demo.php) | `FitReader::messages()` + `MessageKind`; tally kinds; flat-memory note |
 | [`04-activity-overview`](04-activity-overview/demo.php) | `Activity` helpers, `deviceInfos`, `events`, `summary` |
 | [`05-sessions-and-laps`](05-sessions-and-laps/demo.php) | `Session` accessors + per-km lap splits showing fast/slow |
 | [`06-sensor-details`](06-sensor-details/demo.php) | the full typed `Record` surface: power/temperature/GPS, running dynamics, `developerField()` (Connect IQ), `field()`/`all()` |
-| [`07-local-time-and-summaries`](07-local-time-and-summaries/demo.php) | `Activity` local time (`utcOffsetSeconds()`/`localTimeCreated()`/`toLocalTime()`), `Session` moving/stopped time + average dynamics |
+| [`07-local-time-and-summaries`](07-local-time-and-summaries/demo.php) | `Activity` local time (`utcOffsetSeconds`/`localTimeCreated`/`toLocalTime()`), `Session` moving/stopped time + average dynamics |
 
 ### Normalizing & deriving fields
 
@@ -40,7 +40,7 @@ The tour builds up the way you'd actually use the library: read the file into ty
 
 | Dir | Shows |
 |---|---|
-| [`11-best-splits`](11-best-splits/demo.php) | fastest 1 km / 5 km / 10 km via a sliding window over `distance()` + `timestamp()` |
+| [`11-best-splits`](11-best-splits/demo.php) | fastest 1 km / 5 km / 10 km via a sliding window over `distance` + `timestamp` |
 | [`12-hr-zones`](12-hr-zones/demo.php) | heart-rate time-in-zone over the normalized 1 second timeline |
 | [`13-elevation-grade`](13-elevation-grade/demo.php) | elevation profile, ascent/descent, steepest grade, ASCII sparkline |
 | [`14-pace-hr-decoupling`](14-pace-hr-decoupling/demo.php) | aerobic decoupling (efficiency factor) + Banister TRIMP load |

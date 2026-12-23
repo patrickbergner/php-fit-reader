@@ -22,7 +22,7 @@ Running dynamics
   stance time          238 ms
   stance time pct      33.2 %
   stance balance L/R   50 %
-  vertical ratio       9.19 %
+  vertical ratio       9.2 %
   step length          939.8 mm
   fractional cadence   0 rpm
   respiration rate     23 brpm
@@ -35,4 +35,4 @@ Escape hatches
   all(): 21 resolved fields on this record
 
 Also typed, but cycling-/diving-only (— in this running file):
-  leftRightBalance(), left/rightTorqueEffectiveness(), left/right/combinedPedalSmoothness(), depth(), grade()
+  leftRightBalance, left/rightTorqueEffectiveness, left/right/combinedPedalSmoothness, depth, grade

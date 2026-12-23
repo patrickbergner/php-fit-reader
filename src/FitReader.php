@@ -11,6 +11,7 @@ use Emontis\FitReader\Activity\DeriverFactory;
 use Emontis\FitReader\Activity\Lap;
 use Emontis\FitReader\Activity\Record;
 use Emontis\FitReader\Activity\Session;
+use Emontis\FitReader\Activity\TimeRange;
 use Emontis\FitReader\Export\CsvWriter;
 use Emontis\FitReader\Export\GeoJsonWriter;
 use Emontis\FitReader\Export\GpxWriter;
@@ -50,8 +51,8 @@ use Emontis\FitReader\Protocol\Decoder;
  * disable collapsing and restore a fully-continuous fill.
  *
  * GPX export (GPX 1.1 with Garmin TrackPointExtension v1 — atemp, depth,
- * hr, cad — plus a bare <power> sibling extension; derived fields like
- * speed/pace appear only when the caller's normalizer adds them):
+ * hr, cad — plus a bare <power> sibling extension; every field the caller's
+ * normalizer derives, such as speed/pace, follows in our own namespace):
  *   - FitReader::fitToGpx($fitPath, $gpxPath)        write file, returns Activity
  *   - FitReader::fitToGpxString($fitPath)            returns the XML string
  *   - FitReader::activityToGpx($activity, $gpxPath)  write file
@@ -60,7 +61,7 @@ use Emontis\FitReader\Protocol\Decoder;
  * TCX export (Garmin TrainingCenterDatabase v2 — one <Activity> per session,
  * one <Lap> per lap with summary aggregates, native HR/Cadence/Distance/
  * Altitude trackpoints, Speed/Watts in the ActivityExtension v2 namespace;
- * $normalize is applied per lap):
+ * $normalize is applied per session, whose rows are then split up by lap):
  *   - FitReader::fitToTcx($fitPath, $tcxPath)        write file, returns Activity
  *   - FitReader::fitToTcxString($fitPath)            returns the XML string
  *   - FitReader::activityToTcx($activity, $tcxPath)  write file
@@ -121,7 +122,9 @@ final class FitReader
 {
     /**
      * Stream messages from a FIT file. Caller may stop iterating at any
-     * point; the file is closed when the generator is destroyed.
+     * point; the file is closed when the generator is destroyed. If several
+     * FIT files are chained in it, their messages follow one another, each
+     * file's starting with a `file_id`.
      *
      * @return \Generator<int, Message>
      */
@@ -156,7 +159,7 @@ final class FitReader
         bool|array $normalize = false,
     ): Activity {
         $activity = self::activity($fitPath, verifyCrc: $verifyCrc);
-        new GpxWriter()->writeFile($activity, $gpxPath, $name, self::recordResolver($normalize));
+        self::gpxWriter($normalize)->writeFile($activity, $gpxPath, $name, self::recordResolver($normalize));
         return $activity;
     }
 
@@ -170,7 +173,7 @@ final class FitReader
         bool $verifyCrc = true,
         bool|array $normalize = false,
     ): string {
-        return new GpxWriter()->toString(
+        return self::gpxWriter($normalize)->toString(
             self::activity($fitPath, verifyCrc: $verifyCrc),
             $name,
             self::recordResolver($normalize),
@@ -187,7 +190,7 @@ final class FitReader
         ?string $name = null,
         bool|array $normalize = false,
     ): void {
-        new GpxWriter()->writeFile($activity, $gpxPath, $name, self::recordResolver($normalize));
+        self::gpxWriter($normalize)->writeFile($activity, $gpxPath, $name, self::recordResolver($normalize));
     }
 
     /**
@@ -199,7 +202,7 @@ final class FitReader
         ?string $name = null,
         bool|array $normalize = false,
     ): string {
-        return new GpxWriter()->toString($activity, $name, self::recordResolver($normalize));
+        return self::gpxWriter($normalize)->toString($activity, $name, self::recordResolver($normalize));
     }
 
     /**
@@ -400,19 +403,55 @@ final class FitReader
 
     /**
      * Per-lap counterpart of {@see recordResolver()} for the TCX exporter,
-     * which groups trackpoints under their lap. A fresh normalizer is built
-     * per lap, so stateful {@see perRun()} derivers stay isolated per lap.
+     * which groups trackpoints under their lap. Each session is normalized as a
+     * whole and its rows are then dealt out to the laps, so the counters and
+     * the state of the derivers run on from one lap to the next.
      *
      * @param bool|NormalizeOptions $normalize
-     * @return callable(Lap): list<\Emontis\FitReader\Activity\Record>
+     * @return callable(Lap, Session): list<\Emontis\FitReader\Activity\Record>
      */
     private static function lapRecordResolver(bool|array $normalize): callable
     {
         if ($normalize === false) {
             return static fn (Lap $l): array => $l->records;
         }
-        $config = $normalize === true ? [] : $normalize;
-        return static fn (Lap $l): array => new ContinuousTimelineNormalizer(...$config)->normalize($l->records, $l->pausedSpans);
+        $resolve = self::recordResolver($normalize);
+        $current = null;
+        /** @var list<Record> $rows of the current session */
+        $rows    = [];
+        /** @var array<int, TimeRange|null> $ranges of the current session's laps */
+        $ranges  = [];
+        return static function (Lap $lap, Session $session) use ($resolve, &$current, &$rows, &$ranges): array {
+            if ($session !== $current) {
+                $current = $session;
+                $ranges  = TimeRange::ofSummaries(array_map(
+                    static fn (Lap $l): array => ['start_time' => $l->startTime ?? ($l->records[0] ?? null)?->timestamp] + $l->summary,
+                    $session->laps,
+                ));
+                // A hand-built session may leave its records to the laps.
+                $rows    = $resolve($session->records !== [] ? $session : new Session(
+                    $session->summary,
+                    $session->laps,
+                    array_merge(...array_map(static fn (Lap $l): array => $l->records, $session->laps)),
+                    $session->pausedSpans,
+                ));
+            }
+            $i = array_search($lap, $session->laps, true);
+            // Not one of the session's own laps: the writer's stand-in for a
+            // session without any, which covers all of it.
+            return $i === false ? $rows : ($ranges[$i]?->recordsOf($rows) ?? []);
+        };
+    }
+
+    /**
+     * A GPX writer that includes the fields the `$normalize` option derives.
+     *
+     * @param bool|NormalizeOptions $normalize
+     */
+    private static function gpxWriter(bool|array $normalize): GpxWriter
+    {
+        $derive = is_array($normalize) ? $normalize['derive'] ?? [] : [];
+        return new GpxWriter(array_map(strval(...), array_keys($derive)));
     }
 
     /**

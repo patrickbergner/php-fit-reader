@@ -2,10 +2,10 @@
 19 · TCX export (Garmin Training Center) — raw, normalized, and as a string
 ──────────────────────────────────────────────────────────────────────
 
-raw TCX        → tiergarten-raw.tcx (2430914 bytes)
-normalized TCX → tiergarten-normalized.tcx (2850658 bytes)
+raw TCX        → tiergarten-raw.tcx (2420841 bytes)
+normalized TCX → tiergarten-normalized.tcx (2847231 bytes)
 
-activityToTcxString(): 2430914 bytes. First lines:
+activityToTcxString(): 2420841 bytes. First lines:
 
   <?xml version="1.0" encoding="UTF-8"?>
   <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ax="http://www.garmin.com/xmlschemas/ActivityExtension/v2" xmlns:fitr="https://emontis.com/xmlschemas/fit-reader/v1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2 http://www.garmin.com/xmlschemas/TrainingCenterDatabasev2.xsd http://www.garmin.com/xmlschemas/ActivityExtension/v2 http://www.garmin.com/xmlschemas/ActivityExtensionv2.xsd">
@@ -14,4 +14,4 @@ activityToTcxString(): 2430914 bytes. First lines:
         <Id>2026-01-15T09:00:00Z</Id>
         <Lap StartTime="2026-01-15T09:00:00Z">
           <TotalTimeSeconds>341</TotalTimeSeconds>
-          <DistanceMeters>999.98</DistanceMeters>
+          <DistanceMeters>999.99</DistanceMeters>

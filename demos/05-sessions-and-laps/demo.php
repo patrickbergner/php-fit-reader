@@ -32,7 +32,6 @@ foreach ($session->laps as $i => $lap) {
         $dist / 1000.0,
         gmdate('i:s', (int) round($secs)),
         gmdate('i:s', (int) round($pace)) . '/km',
-        // Lap exposes sensor aggregates through field() (no typed HR accessor).
-        $lap->field('avg_heart_rate') ?? '—',
+        $lap->avgHeartRate ?? '—',
     );
 }
