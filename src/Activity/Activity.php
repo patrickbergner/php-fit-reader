@@ -61,7 +61,9 @@ final class Activity
      * Activity-wide UTC offset in seconds (e.g. 7200 for CEST), derived from
      * the `activity` summary's `local_timestamp` (local wall-clock) versus
      * `timestamp` (the same instant in UTC). Null when the file doesn't carry
-     * a local timestamp. FIT timestamps are UTC; this recovers the local zone.
+     * a usable local timestamp: some writers leave it zero or fill it with
+     * something that is no time zone's offset. FIT timestamps are UTC; this
+     * recovers the local zone.
      */
     public ?int $utcOffsetSeconds {
         get {
@@ -72,7 +74,7 @@ final class Activity
             $ts    = $summary['timestamp'] ?? null;
             $local = $summary['local_timestamp'] ?? null;
             if ($ts instanceof \DateTimeInterface && is_int($local)) {
-                return $local - ($ts->getTimestamp() - FitTimestamp::FIT_EPOCH_OFFSET);
+                return self::plausibleOffset($local - ($ts->getTimestamp() - FitTimestamp::FIT_EPOCH_OFFSET));
             }
             return null;
         }
@@ -96,6 +98,17 @@ final class Activity
         $dt     = \DateTimeImmutable::createFromInterface($utc);
         $offset = $this->utcOffsetSeconds;
         return $offset === null ? $dt : $dt->setTimezone(self::offsetZone($offset));
+    }
+
+    /**
+     * Time zones are whole quarter-hours between -12:00 and +14:00. Snap an
+     * offset to one of them when it is off by no more than a minute (the two
+     * timestamps may be taken a moment apart); anything else is not a zone.
+     */
+    private static function plausibleOffset(int $seconds): ?int
+    {
+        $zone = (int) round($seconds / 900) * 900;
+        return abs($seconds - $zone) <= 60 && $zone >= -12 * 3600 && $zone <= 14 * 3600 ? $zone : null;
     }
 
     private static function offsetZone(int $seconds): \DateTimeZone

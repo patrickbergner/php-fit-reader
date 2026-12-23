@@ -81,14 +81,14 @@ foreach (FitReader::messages('big-ride.fit') as $msg) {
 
 ## Domain types
 
-The eager facade is a small tree of `readonly` objects — this is what you analyze and visualize.
+The eager facade is a small tree of `readonly` objects — this is what you analyze and visualize. The names below are properties (`$session->sport`, `$record->heartRate`); the few written with parentheses are methods.
 
-- **[`Activity`](src/Activity/Activity.php)** — `fileId`, `fileCreator`, `sessions[]`, `deviceInfos[]`, `events[]`, `summary`. Helpers: `manufacturer()`, `timeCreated()`, `numSessions()`, `totalTimerTime()`. Local time (FIT stores UTC): `utcOffsetSeconds()`, `localTimeCreated()`, `toLocalTime($utc)`.
-- **[`Session`](src/Activity/Session.php)** — `summary`, `laps[]`, `records[]` (flattened across laps for convenience). Typed accessors: `sport()`, `subSport()`, `startTime()`, `totalDistance()`, `totalTimerTime()`, `totalElapsedTime()`, `movingTime()`, `stoppedTime()`, `avgHeartRate()`, `maxHeartRate()`, `avgCadence()`, `maxCadence()`, `avgPower()`, `maxPower()`, `totalCalories()`, `totalAscent()`, `totalDescent()`, plus average running dynamics (`avgVerticalOscillation()`, `avgStanceTime()`, `avgStepLength()`, …). `recordsNormalized()` for the 1-second forward/back-filled view (with activity pauses collapsed).
+- **[`Activity`](src/Activity/Activity.php)** — `fileId`, `fileCreator`, `sessions[]`, `deviceInfos[]`, `events[]`, `summary`. Helpers: `manufacturer`, `timeCreated`, `numSessions`, `totalTimerTime`. Local time (FIT stores UTC): `utcOffsetSeconds`, `localTimeCreated`, `toLocalTime($utc)`.
+- **[`Session`](src/Activity/Session.php)** — `summary`, `laps[]`, `records[]` (flattened across laps for convenience). Typed accessors: `sport`, `subSport`, `startTime`, `totalDistance`, `totalTimerTime`, `totalElapsedTime`, `movingTime()`, `stoppedTime()`, `avgHeartRate`, `maxHeartRate`, `avgCadence`, `maxCadence`, `avgPower`, `maxPower`, `totalCalories`, `totalAscent`, `totalDescent`, plus average running dynamics (`avgVerticalOscillation`, `avgStanceTime`, `avgStepLength`, …). `recordsNormalized()` for the 1-second forward/back-filled view (with activity pauses collapsed).
 - **[`Lap`](src/Activity/Lap.php)** — `summary`, `records[]`, sport/start/totals accessors.
-- **[`Record`](src/Activity/Record.php)** — `timestamp()`, `position()`, `distance()`, `speed()`, `altitude()`, `heartRate()`, `cadence()`, `power()`, `temperature()`, `depth()`, `grade()`, `gpsAccuracy()`. Running/cycling dynamics: `verticalOscillation()`, `stanceTime()`, `stepLength()`, `verticalRatio()`, `respirationRate()`, `leftRightBalance()`, pedal torque/smoothness, … Escape hatches: `field(name, default)`, `developerField(name, default)` (Connect IQ app fields), and `all()` return the raw resolved fields.
+- **[`Record`](src/Activity/Record.php)** — `timestamp`, `position`, `distance`, `speed`, `altitude`, `heartRate`, `cadence`, `power`, `temperature`, `depth`, `grade`, `gpsAccuracy`. Running/cycling dynamics: `verticalOscillation`, `stanceTime`, `stepLength`, `verticalRatio`, `respirationRate`, `leftRightBalance`, pedal torque/smoothness, … Escape hatches: `field(name, default)`, `developerField(name, default)` (Connect IQ app fields), and `all()` return the raw resolved fields. A developer field that is named like a native one is stored as `dev_<name>`; `developerField()` finds it under its own name.
 - **[`GeoPoint`](src/Value/GeoPoint.php)** — `lat`, `lng` floats, in decimal degrees.
-- **[`BoundingBox`](src/Geo/BoundingBox.php)** — `minLat`, `minLng`, `maxLat`, `maxLng` of a track, plus `center()`; see [Visualize the track](#visualize-the-track).
+- **[`BoundingBox`](src/Geo/BoundingBox.php)** — `minLat`, `minLng`, `maxLat`, `maxLng` of a track, plus `center()`; see [Track visualization](#track-visualization). For a track across the 180° meridian `maxLng` goes beyond 180, the way `fitBounds` expects it.
 
 Missing values are surfaced as PHP `null` — the FIT base-type invalid sentinels (`0xFFFFFFFF` and friends) are translated for you.
 
@@ -111,14 +111,14 @@ foreach (FitReader::activity('ride.fit')->sessions as $session) {
 
 ### Activity pauses
 
-A pause — a long gap in the record stream, or a span the device flagged with `timer` stop/start events — is *collapsed*, not forward-filled: the normalized timeline jumps straight from the last sample before the pause to the first after it, instead of emitting hundreds of rows with a frozen position and stale sensor readings. Each normalized record carries two counters so the timeline stays interpretable after the collapse:
+A pause — a long gap in the record stream, or a span the device flagged with `timer` stop/start events — is *collapsed*, not forward-filled: the normalized timeline jumps straight from the last second before the pause to the first after it, instead of emitting hundreds of rows with a frozen position and stale sensor readings. Each normalized record carries two counters so the timeline stays interpretable after the collapse:
 
 - `active_seconds` — the record's gap-free position on the collapsed timeline (continuous; paused time excluded);
 - `elapsed_seconds` — wall-clock seconds since the session start (non-continuous, jumps forward after each pause).
 
-The threshold is the `maxGapSeconds` knob (default `30`, matching `Session::movingTime()`'s auto-pause threshold): gaps longer than it collapse, gaps at or below it are bridged and filled as usual. Set it to `INF` to disable collapsing and restore a fully-continuous fill (the two counters are still added — list them in `exclude` to drop them).
+The threshold is the `maxGapSeconds` knob (default `30`, matching `Session::movingTime()`'s auto-pause threshold): gaps longer than it collapse, gaps at or below it are bridged and filled as usual. Flagged pauses within a gap don't count: with a record every 10 seconds, a 2 second stop between two of them costs 2 seconds of `active_seconds`. Set it to `INF` to disable collapsing and restore a fully-continuous fill (the two counters are still added — list them in `exclude` to drop them).
 
-Reading through `$session->recordsNormalized()`, or passing `normalize: true` to an exporter, honors that session's own timer-event spans automatically, independant from `maxGapSeconds`.
+Reading through `$session->recordsNormalized()`, or passing `normalize: true` to an exporter, honors that session's own timer-event spans automatically, independent from `maxGapSeconds`.
 
 Both counters travel into the exporters as well (only for normalized exports): as CSV columns, as `fitr:active_seconds` / `fitr:elapsed_seconds` extension elements in GPX and TCX, and as `gx:SimpleArrayData` arrays in KML. GeoJSON stays geometry-only (RFC 7946 has no per-vertex data slot).
 
@@ -130,7 +130,7 @@ If you want to customize the normalization with one or many of
 * including certain fields only (whitelist),
 * excluding certain fields (blacklist, processed after the inclusion whitelist),
 * treating zero values of certain fields as "missing/invalid data" (not meaning empty but really `0`, like heart rate, default)
-* defining fields that must not be forward/back-filled (for instantaneous metrics like speed/cadence/power where carrying forward a stale value would misrepresent reality, empty by default),
+* defining fields that must not be forward/back-filled (for instantaneous metrics like speed/cadence/power where carrying forward a stale value would misrepresent reality, empty by default; `position` covers `position_lat` and `position_long` as well),
 * tuning the pause threshold (`maxGapSeconds`, default 30 seconds; `INF` disables pause collapsing — see [Activity pauses](#activity-pauses)),
 
 build a custom normalizer:
@@ -160,6 +160,8 @@ foreach ($normalizer->normalize($activity->sessions[0]->records) as $r) {
 }
 ```
 
+With a step longer than a second, each row is a snapshot at its own timestamp: the last known value of every field at that moment. The steps count from the first record and start over after each pause. The last row of the session, and the last one before a pause, may come early so that nothing is cut off.
+
 ### Supplied sample derivers for GPS-derived fields
 
 Five derivers are available that derive additional speed and pace data fields from GPS coordinates:
@@ -173,6 +175,8 @@ Five derivers are available that derive additional speed and pace data fields fr
 | `FitReader::minutesPerMileFromGps($s)` | min/mi |
 
 `$s` is the trailing-window length in seconds for smoothing (`0` = no smoothing, default).
+
+They work at any recording interval. Only a new GPS fix gives a new value; the rows filled in between repeat the last one.
 
 #### Note about multi-session activities
 
@@ -195,14 +199,14 @@ A deriver is a callable `fn(?Record $prev, Record $curr): mixed`. It runs once p
 Notes:
 
 - Derivers run in declaration order; a later one sees fields written by earlier ones on `$curr`.
-- Derived fields bypass `include`/`exclude` and override a same-named raw field.
+- Derived fields bypass `include`/`exclude` and override a same-named raw field. `$curr->position` is there even if the output leaves it out.
 - Like raw fields, derived values are forward/back-filled unless you list the field in `noFill` — use that for instantaneous metrics where carrying a stale value would mislead.
 
 ## Data analysis
 
 After reading the data, compute best efforts, lap pace, training load, climbing, drift, whatever… The following examples showcase some ideas and are implemented in the demos.
 
-**Best splits / fastest segments** ([demo](demos/11-best-splits/demo.php)). Every record carries a cumulative `distance()` and a `timestamp()`, so the fastest stretch of any length is a sliding window over those two series — your fastest 1 km, 5 km, 10 km:
+**Best splits / fastest segments** ([demo](demos/11-best-splits/demo.php)). Every record carries a cumulative `distance` and a `timestamp`, so the fastest stretch of any length is a sliding window over those two series — your fastest 1 km, 5 km, 10 km:
 
 ```php
 $session = FitReader::activity('run.fit')->sessions[0];
@@ -222,9 +226,9 @@ foreach ($session->recordsNormalized() as $r) {
 }
 ```
 
-**Elevation & grade** ([demo](demos/13-elevation-grade/demo.php)). `altitude()` against cumulative `distance()` gives an elevation profile and per-segment grades; `Session::totalAscent()`/`totalDescent()` are the device's climb totals.
+**Elevation & grade** ([demo](demos/13-elevation-grade/demo.php)). `altitude` against cumulative `distance` gives an elevation profile and per-segment grades; the session's `totalAscent`/`totalDescent` are the device's climb totals.
 
-**Aerobic decoupling & load** ([demo](demos/14-pace-hr-decoupling/demo.php)). Compare pace-per-heartbeat (`speed()` ÷ `heartRate()`) between the first and second half for cardiac drift, and weight HR over time for a Banister TRIMP training load.
+**Aerobic decoupling & load** ([demo](demos/14-pace-hr-decoupling/demo.php)). Compare pace-per-heartbeat (`speed` ÷ `heartRate`) between the first and second half for cardiac drift, and weight HR over time for a Banister TRIMP training load.
 
 ## Track visualization
 
@@ -316,9 +320,9 @@ $gpxString = FitReader::activityToGpxString($activity);
 $gpxString = FitReader::fitToGpxString('ride.fit');
 ```
 
-The output is GPX 1.1 with Garmin's `TrackPointExtension v1` (`atemp`, `depth`, `hr`, `cad`) in the GPX trackpoint `<extensions>` element and a sibling `<power>` element (if the activity has all these data). Strava, Garmin Connect, and RideWithGPS all auto-import these on upload.
+The output is GPX 1.1 with Garmin's `TrackPointExtension v1` (`atemp`, `depth`, `hr`, `cad`) in the GPX trackpoint `<extensions>` element and a sibling `<power>` element (if the activity has all these data; a heart rate of 0 means "no signal" and is left out, as in TCX). Strava, Garmin Connect, and RideWithGPS all auto-import these on upload.
 
-If derived fields are added in the normalization, they are also stored in the trackpoint `<extensions>` element, in an own namespace to comply with the GPX XML schema.
+If derived fields are added in the normalization, they are also stored in the trackpoint `<extensions>` element under their own names, in an own namespace to comply with the GPX XML schema. Anything but ASCII letters, digits, `_`, `-` and `.` in a name becomes `_`.
 
 #### FIT messages with sensor data but without position information
 
@@ -380,7 +384,7 @@ $tcxString = FitReader::activityToTcxString($activity);
 $tcxString = FitReader::fitToTcxString('ride.fit');
 ```
 
-Unlike GPX and KML, and close to FIT, TCX is an activity/fitness focused format and is lap- and summary-aware: one `<Activity>` per session, one `<Lap>` per lap carrying the lap summary aggregates (total time/distance, max speed, calories, avg/max HR, cadence), and one `<Trackpoint>` per record. Heart rate, cadence, distance and altitude sit in the base schema; speed and power live in Garmin's `ActivityExtension v2` namespace.
+Unlike GPX and KML, and close to FIT, TCX is an activity/fitness focused format and is lap- and summary-aware: one `<Activity>` per session, one `<Lap>` per lap carrying the lap summary aggregates (total time/distance, max speed, calories, avg/max HR, cadence), and one `<Trackpoint>` per record. Heart rate, cadence, distance and altitude sit in the base schema; speed and power live in Garmin's `ActivityExtension v2` namespace. Normalization covers the session as a whole, and its rows are then split up by lap, so `elapsed_seconds` and `active_seconds` run on through all laps.
 
 TCX's `Sport` attribute is very restricted (Running/Biking/Other), so the richer FIT sport/sub-sport is mapped down and also preserved verbatim in a `<Notes>` element.
 
@@ -400,7 +404,7 @@ $json = FitReader::activityToGeoJsonString($activity);
 $json = FitReader::fitToGeoJsonString('ride.fit');
 ```
 
-See [Visualize the track](#visualize-the-track) for using it with Leaflet/MapLibre, plus the bounding-box and encoded-polyline helpers for static maps.
+See [Track visualization](#track-visualization) for using it with Leaflet/MapLibre, plus the bounding-box and encoded-polyline helpers for static maps.
 
 ### Mapbox PNG Image
 
@@ -425,6 +429,7 @@ What's in scope today:
 
 - **Read-only** decoding of **FIT activity files** (`file_id.type == 4`) into typed PHP objects.
 - Support for **all FIT message types**, now and **in the future** (see the "Regenerating the Profile" subsection), including **developer (Connect IQ) fields** resolved by name, base type and scale.
+- **Chained** FIT files, read as one activity with the sessions of them all, and files that lack their **session message**: all records then form one session.
 - Typed **running/cycling dynamics** (vertical oscillation, stance time, step length, pedal balance, …), **local time** (UTC ↔ local), and **moving vs. stopped time**.
 - **Analyze** on the objects directly — best splits, HR zones, elevation/grade, aerobic decoupling (see the [demos](demos/)).
 - Track **visualization** prep — bounding box/center, Douglas–Peucker simplification, Google/Mapbox **encoded polylines**.
@@ -433,7 +438,7 @@ What's in scope today:
 
 What isn't:
 
-- **No FIT writer.** A small writer exists under `util/SyntheticFit/` to generate test fixtures, but it's intentionally part of the public API.
+- **No FIT writer.** A small writer exists under `util/SyntheticFit/` to generate test fixtures, but it's intentionally not part of the public API.
 - **Course, workout, monitoring, and other FIT file kinds** parse fine via the streaming `messages()` API but aren't projected into a typed object.
 - **64-bit PHP only** (`PHP_INT_SIZE = 8`). Big-endian definition messages are supported per the per-definition architecture byte. `uint64` values above `PHP_INT_MAX` are surfaced as strings.
 

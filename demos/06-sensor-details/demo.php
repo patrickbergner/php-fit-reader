@@ -59,4 +59,4 @@ printf("  field('vertical_oscillation') = %s\n", $r->field('vertical_oscillation
 printf("  all(): %d resolved fields on this record\n", count($r->all()));
 
 echo "\nAlso typed, but cycling-/diving-only (— in this running file):\n";
-echo "  leftRightBalance(), left/rightTorqueEffectiveness(), left/right/combinedPedalSmoothness(), depth(), grade()\n";
+echo "  leftRightBalance, left/rightTorqueEffectiveness, left/right/combinedPedalSmoothness, depth, grade\n";

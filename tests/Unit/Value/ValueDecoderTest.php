@@ -71,4 +71,22 @@ final class ValueDecoderTest extends TestCase
         $v = ValueDecoder::decode("\x00\x00\x80\x3F", BaseType::Float32, true);
         self::assertEqualsWithDelta(1.0, $v, 1e-6);
     }
+
+    /** A byte field is invalid as a whole or not at all — think of an application id ending in FF. */
+    public function testByteFieldKeepsTrailingFF(): void
+    {
+        self::assertSame("\x00\x12\xFF\xFF", ValueDecoder::decode("\x00\x12\xFF\xFF", BaseType::Byte, true));
+        self::assertNull(ValueDecoder::decode("\xFF\xFF\xFF\xFF", BaseType::Byte, true));
+    }
+
+    public function testUint64BeyondPhpIntMaxBecomesADecimalString(): void
+    {
+        self::assertSame('18446744073709551614', ValueDecoder::decode("\xFE\xFF\xFF\xFF\xFF\xFF\xFF\xFF", BaseType::Uint64, true));
+        self::assertSame('9223372036854775808', ValueDecoder::decode("\x80\x00\x00\x00\x00\x00\x00\x00", BaseType::Uint64z, false));
+
+        // Unaffected: the largest int, the invalid value, and signed fields.
+        self::assertSame(PHP_INT_MAX, ValueDecoder::decode("\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x7F", BaseType::Uint64, true));
+        self::assertNull(ValueDecoder::decode("\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF", BaseType::Uint64, true));
+        self::assertSame(-2, ValueDecoder::decode("\xFE\xFF\xFF\xFF\xFF\xFF\xFF\xFF", BaseType::Sint64, true));
+    }
 }

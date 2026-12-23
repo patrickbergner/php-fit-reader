@@ -38,7 +38,7 @@ final class KmlWriter
      */
     public function toString(Activity $activity, ?string $name = null, ?callable $resolveRecords = null): string
     {
-        $name           ??= $this->defaultName($activity);
+        $name             = XmlFormat::text($name ?? $this->defaultName($activity));
         $resolveRecords ??= static fn (Session $s): array => $s->records;
 
         $xml = new \XMLWriter();
@@ -75,7 +75,7 @@ final class KmlWriter
             $this->writePlacemark(
                 $xml,
                 $session,
-                sprintf('%s — session %d (%s)', $name, $i + 1, $session->sport ?? 'unknown'),
+                sprintf('%s — session %d (%s)', $name, $i + 1, XmlFormat::text($session->sport ?? 'unknown')),
                 $resolveRecords,
             );
         }
@@ -133,7 +133,7 @@ final class KmlWriter
         $xml->endElement(); // Placemark
     }
 
-    /** @param Record[] $fixes each has a non-null position() and timestamp() */
+    /** @param Record[] $fixes each has a non-null position and timestamp */
     private function writeGxTrack(\XMLWriter $xml, array $fixes): void
     {
         $xml->startElementNs('gx', 'Track', null);
@@ -145,7 +145,7 @@ final class KmlWriter
             if ($t === null) {
                 continue;
             }
-            $xml->writeElement('when', self::isoZ($t));
+            $xml->writeElement('when', XmlFormat::time($t));
         }
         foreach ($fixes as $r) {
             $pos = $r->position;
@@ -155,9 +155,9 @@ final class KmlWriter
             $alt = $r->altitude ?? 0.0;
             $xml->writeElementNs('gx', 'coord', null, sprintf(
                 '%s %s %s',
-                self::fmtCoord($pos->lng),
-                self::fmtCoord($pos->lat),
-                self::fmtFloat($alt, 2),
+                XmlFormat::coord($pos->lng),
+                XmlFormat::coord($pos->lat),
+                XmlFormat::number($alt, 2),
             ));
         }
 
@@ -194,7 +194,7 @@ final class KmlWriter
         $xml->endElement(); // gx:Track
     }
 
-    /** @param Record[] $records each has a non-null position() */
+    /** @param Record[] $records each has a non-null position */
     private function writeLineString(\XMLWriter $xml, array $records): void
     {
         $coords = [];
@@ -205,7 +205,7 @@ final class KmlWriter
             }
             $alt = $r->altitude ?? 0.0;
             // KML <coordinates>: comma-separated lon,lat,alt tuples, space-separated.
-            $coords[] = sprintf('%s,%s,%s', self::fmtCoord($pos->lng), self::fmtCoord($pos->lat), self::fmtFloat($alt, 2));
+            $coords[] = sprintf('%s,%s,%s', XmlFormat::coord($pos->lng), XmlFormat::coord($pos->lat), XmlFormat::number($alt, 2));
         }
         $xml->startElement('LineString');
         $xml->writeElement('tessellate', '1');
@@ -241,26 +241,6 @@ final class KmlWriter
         $sport = isset($activity->sessions[0]) ? ($activity->sessions[0]->sport ?? 'activity') : 'activity';
         $when  = $activity->timeCreated?->format('Y-m-d H:i') ?? '';
         return trim(sprintf('%s %s', ucfirst($sport), $when));
-    }
-
-    private static function isoZ(\DateTimeInterface $t): string
-    {
-        return $t->format('Y-m-d\TH:i:s\Z');
-    }
-
-    private static function fmtCoord(float $v): string
-    {
-        // 8 decimals fully preserves the FIT semicircle resolution (~1 cm step).
-        return rtrim(rtrim(sprintf('%.8f', $v), '0'), '.');
-    }
-
-    private static function fmtFloat(float $v, int $decimals): string
-    {
-        $s = sprintf('%.' . $decimals . 'f', $v);
-        if (str_contains($s, '.')) {
-            $s = rtrim(rtrim($s, '0'), '.');
-        }
-        return $s === '' || $s === '-' ? '0' : $s;
     }
 
     private static function asInt(mixed $v): ?int

@@ -11,7 +11,7 @@ use Emontis\FitReader\Activity\Record;
  * geo tool here speaks — {@see EncodedPolyline}, {@see DouglasPeucker},
  * {@see BoundingBox}, and the Mapbox renderer all consume this shape.
  *
- * Records without a `position()` (indoor stretches, tunnels, sensor-only rows)
+ * Records without a `position` (indoor stretches, tunnels, sensor-only rows)
  * are skipped, so the result is the route as actually fixed by GPS.
  */
 final class TrackPoints

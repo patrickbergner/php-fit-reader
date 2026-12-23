@@ -9,6 +9,7 @@ use Emontis\FitReader\Activity\Lap;
 use Emontis\FitReader\Activity\Record;
 use Emontis\FitReader\Activity\Session;
 use Emontis\FitReader\Export\TcxWriter;
+use Emontis\FitReader\FitReader;
 use Emontis\FitReader\Value\GeoPoint;
 use PHPUnit\Framework\TestCase;
 
@@ -127,6 +128,74 @@ final class TcxWriterTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//t:Author)'));
     }
 
+    /** 0 is a sensor without contact, and the schema starts at 1. */
+    public function testZeroHeartRateIsLeftOut(): void
+    {
+        $xpath = self::xpath(new TcxWriter()->toString(self::singleRecordActivity(['heart_rate' => 0, 'cadence' => 0])));
+
+        self::assertSame(0, (int) $xpath->evaluate('count(//t:HeartRateBpm)'));
+        self::assertSame('0', $xpath->evaluate('string(//t:Trackpoint/t:Cadence)'), 'a cadence of 0 is a real one');
+    }
+
+    /** The timeline is the session's: laps cut it up, but the counters and the derivers run on. */
+    public function testNormalizedTimelineRunsOnAcrossLaps(): void
+    {
+        $xpath = self::xpath(FitReader::activityToTcxString(self::sampleActivity('running'), normalize: [
+            'exclude' => ['speed'],
+            'derive'  => ['speed_kmh' => FitReader::perRun(static fn () => FitReader::kilometersPerHourFromGps())],
+        ]));
+
+        self::assertSame(['0', '1', '2', '3', '4', '5'], self::values($xpath, '//t:Trackpoint//fitr:elapsed_seconds'));
+        self::assertSame(['0', '1', '2', '3', '4', '5'], self::values($xpath, '//t:Trackpoint//fitr:active_seconds'));
+        self::assertSame(['3', '4', '5'], self::values($xpath, '(//t:Lap)[2]//fitr:elapsed_seconds'));
+        self::assertSame(6, (int) $xpath->evaluate('count(//ax:TPX/ax:Speed)'));
+    }
+
+    /** Filled seconds between the last record of a lap and the first of the next belong to the former. */
+    public function testNormalizedLapsLeaveNoGapBetweenThem(): void
+    {
+        $t0      = new \DateTimeImmutable('2026-06-04T08:00:00Z');
+        $records = array_map(static fn (int $s): Record => new Record(['timestamp' => $t0->modify("+{$s} seconds"), 'heart_rate' => 120]), [0, 4, 8, 12]);
+        $laps    = [
+            new Lap(['start_time' => $t0, 'total_elapsed_time' => 6.0], array_slice($records, 0, 2)),
+            new Lap(['start_time' => $t0->modify('+6 seconds'), 'total_elapsed_time' => 6.0], array_slice($records, 2)),
+        ];
+        $activity = new Activity([], null, [new Session(['start_time' => $t0], $laps, $records)], [], [], null);
+
+        $xpath = self::xpath(FitReader::activityToTcxString($activity, normalize: true));
+
+        self::assertSame(array_map(strval(...), range(0, 5)), self::values($xpath, '(//t:Lap)[1]//fitr:elapsed_seconds'));
+        self::assertSame(array_map(strval(...), range(6, 12)), self::values($xpath, '(//t:Lap)[2]//fitr:elapsed_seconds'));
+    }
+
+    /** Without laps the writer makes one up, which has to know the session's pauses. */
+    public function testPausesAreHonoredInASessionWithoutLaps(): void
+    {
+        $t0      = new \DateTimeImmutable('2026-06-04T08:00:00Z');
+        $records = array_map(static fn (int $s): Record => new Record(['timestamp' => $t0->modify("+{$s} seconds"), 'heart_rate' => 120]), range(0, 60));
+        $session = new Session(['start_time' => $t0], [], $records, [[$t0->getTimestamp() + 20, $t0->getTimestamp() + 40]]);
+        $activity = new Activity([], null, [$session], [], [], null);
+
+        self::assertSame(42, substr_count(FitReader::activityToTcxString($activity, normalize: true), '<Trackpoint>'));
+
+        $spans = [];
+        new TcxWriter()->toString($activity, static function (Lap $lap) use (&$spans): array {
+            $spans[] = $lap->pausedSpans;
+            return $lap->records;
+        });
+        self::assertSame([$session->pausedSpans], $spans);
+    }
+
+    /** @return list<string> */
+    private static function values(\DOMXPath $xpath, string $query): array
+    {
+        $values = [];
+        foreach ($xpath->query($query) ?: [] as $node) {
+            $values[] = $node instanceof \DOMNode ? $node->textContent : '';
+        }
+        return $values;
+    }
+
     private static function xpath(string $xml): \DOMXPath
     {
         $doc = new \DOMDocument();
@@ -134,6 +203,7 @@ final class TcxWriterTest extends TestCase
         $xpath = new \DOMXPath($doc);
         $xpath->registerNamespace('t', TcxWriter::NS_TCX);
         $xpath->registerNamespace('ax', TcxWriter::NS_AX);
+        $xpath->registerNamespace('fitr', TcxWriter::NS_FITR);
         $xpath->registerNamespace('xsi', 'http://www.w3.org/2001/XMLSchema-instance');
         return $xpath;
     }

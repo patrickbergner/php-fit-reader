@@ -73,4 +73,14 @@ final class CsvWriterTest extends TestCase
             @unlink($path);
         }
     }
+
+    /** `field_N` is how unnamed native fields are labelled, but fields may really be called that way. */
+    public function testColumnsNamedLikeUnnamedFieldsKeepTheirValues(): void
+    {
+        $csv = new CsvWriter()->toString([
+            ['field_name' => 'Stryd Power', 'field_7' => 'named', 7 => 'unnamed'],
+        ]);
+
+        self::assertSame("field_7,field_name,field_7\nnamed,\"Stryd Power\",unnamed\n", $csv);
+    }
 }

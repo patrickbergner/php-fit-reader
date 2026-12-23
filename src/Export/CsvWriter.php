@@ -135,38 +135,25 @@ final class CsvWriter
         $intNames = array_keys($intKeys);
         sort($intNames);
 
-        $columns = [];
+        $keys = [];
         if ($hasSessionIndex) {
-            $columns[] = 'session_index';
+            $keys[] = 'session_index';
         }
         if ($hasTimestamp) {
-            $columns[] = 'timestamp';
+            $keys[] = 'timestamp';
         }
-        foreach ($stringNames as $n) {
-            $columns[] = $n;
-        }
-        foreach ($intNames as $n) {
-            $columns[] = 'field_' . $n;
-        }
+        $keys = [...$keys, ...$stringNames, ...$intNames];
 
         $outRows = [];
         foreach ($rows as $row) {
             $line = [];
-            foreach ($columns as $col) {
-                if ($col === 'session_index') {
-                    $line[] = self::formatCell($row['session_index'] ?? null);
-                } elseif ($col === 'timestamp') {
-                    $line[] = self::formatCell($row['timestamp'] ?? null);
-                } elseif (str_starts_with($col, 'field_')) {
-                    $intKey = (int) substr($col, 6);
-                    $line[] = self::formatCell($row[$intKey] ?? null);
-                } else {
-                    $line[] = self::formatCell($row[$col] ?? null);
-                }
+            foreach ($keys as $key) {
+                $line[] = self::formatCell($row[$key] ?? null);
             }
             $outRows[] = $line;
         }
 
+        $columns = array_map(static fn (string|int $key): string => is_int($key) ? 'field_' . $key : $key, $keys);
         return ['cols' => $columns, 'rows' => $outRows];
     }
 

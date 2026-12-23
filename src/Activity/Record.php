@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Emontis\FitReader\Activity;
 
 use Emontis\FitReader\Message\Message;
+use Emontis\FitReader\Message\MessageKind;
+use Emontis\FitReader\Profile\Profile;
 use Emontis\FitReader\Value\GeoPoint;
 
 /**
@@ -13,9 +15,14 @@ use Emontis\FitReader\Value\GeoPoint;
  */
 final class Record
 {
-    /** @param array<string|int, mixed> $fields */
-    public function __construct(private readonly array $fields)
-    {
+    /**
+     * @param array<string|int, mixed> $fields
+     * @param \DateTimeImmutable|null  $positionMeasuredAt set by the normalizer, see {@see $positionTimestamp}
+     */
+    public function __construct(
+        private readonly array $fields,
+        private readonly ?\DateTimeImmutable $positionMeasuredAt = null,
+    ) {
     }
 
     public static function fromMessage(Message $m): self
@@ -35,6 +42,18 @@ final class Record
             $v = $this->fields['position'] ?? null;
             return $v instanceof GeoPoint ? $v : null;
         }
+    }
+
+    /**
+     * When `position` was measured. That is the record's own `timestamp`, except
+     * on a normalized record whose position was filled in: there it is the time
+     * of the fix the position comes from, which tells a repeated position from a
+     * new one. Null without a position.
+     *
+     * @internal for the GPS speed/pace derivers
+     */
+    public ?\DateTimeImmutable $positionTimestamp {
+        get => $this->position === null ? null : ($this->positionMeasuredAt ?? $this->timestamp);
     }
 
     public ?float $distance {
@@ -181,14 +200,18 @@ final class Record
 
     /**
      * Read a developer (Connect IQ) field by its declared name, e.g.
-     * `developerField('Stryd Power')`. Resolved developer fields share the
-     * same store as {@see field()}; this signals intent. Returns $default when
-     * the field is absent (or stayed raw bytes under `dev_field_N` because no
-     * `field_description` described it).
+     * `developerField('Stryd Power')`. Unlike {@see field()} it also finds one
+     * that is named like a native field (`developerField('heart_rate')`), which
+     * is stored as `dev_heart_rate`, and never returns the native field in its
+     * place. If several apps declare the same name, this is the first one; the
+     * others are stored, and found, as `dev_<developer index>_<name>`. Returns
+     * $default when the field is absent (or stayed raw bytes under
+     * `dev_field_N` because no `field_description` described it).
      */
     public function developerField(string $name, mixed $default = null): mixed
     {
-        return $this->fields[$name] ?? $default;
+        $native = Profile::isNativeField(MessageKind::Record->value, $name);
+        return $this->fields[$native ? 'dev_' . $name : $name] ?? $default;
     }
 
     /** @return array<string|int, mixed> */

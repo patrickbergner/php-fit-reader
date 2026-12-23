@@ -50,7 +50,7 @@ final class Writer
         'field_description' => 206,
     ];
 
-    /** @var array<string, int>  cache key → local type id (0..15) */
+    /** @var array<string, int>  cache key → local type id (0..15), for the definitions still in force */
     private array $defCache = [];
 
     private int $nextLocalType = 0;
@@ -97,9 +97,7 @@ final class Writer
         }
 
         if (!isset($this->defCache[$cacheKey])) {
-            $localType = $this->nextLocalType;
-            $this->nextLocalType = ($this->nextLocalType + 1) & 0x0F;
-            $this->defCache[$cacheKey] = $localType;
+            $localType = $this->claimLocalType($cacheKey);
             $this->body .= self::definitionBytes($localType, $msgDef, $present);
         }
         $localType = $this->defCache[$cacheKey];
@@ -115,10 +113,11 @@ final class Writer
      * Append a message that also carries developer (Connect IQ) fields. Emits a
      * definition with the developer-data flag (0x20) and a developer
      * field-definition section, then the data. Each $devFields entry is the raw
-     * (unscaled) value the decoder will scale via its `field_description`.
+     * (unscaled) value, or list of values, the decoder will scale via its
+     * `field_description`.
      *
      * @param array<string, mixed> $fields
-     * @param list<array{fieldNum: int, devDataIndex: int, baseType: BaseType, value: int|float}> $devFields
+     * @param list<array{fieldNum: int, devDataIndex: int, baseType: BaseType, value: int|float|list<int|float>}> $devFields
      */
     public function addWithDeveloperFields(string $messageName, array $fields, array $devFields): self
     {
@@ -145,14 +144,13 @@ final class Writer
             $cacheKey .= $fid . ':' . $info['size'] . ',';
         }
         $cacheKey .= '|dev|';
+        $devSize = static fn (array $dev): int => $dev['baseType']->size() * count((array) $dev['value']);
         foreach ($devFields as $dev) {
-            $cacheKey .= $dev['fieldNum'] . ':' . $dev['baseType']->size() . ':' . $dev['devDataIndex'] . ',';
+            $cacheKey .= $dev['fieldNum'] . ':' . $devSize($dev) . ':' . $dev['devDataIndex'] . ',';
         }
 
         if (!isset($this->defCache[$cacheKey])) {
-            $localType = $this->nextLocalType;
-            $this->nextLocalType = ($this->nextLocalType + 1) & 0x0F;
-            $this->defCache[$cacheKey] = $localType;
+            $localType = $this->claimLocalType($cacheKey);
 
             // Definition with the developer-data flag set.
             $def = self::byte(0x40 | 0x20 | $localType) . "\x00" . "\x00"
@@ -162,7 +160,7 @@ final class Writer
             }
             $def .= self::byte(count($devFields));
             foreach ($devFields as $dev) {
-                $def .= self::byte($dev['fieldNum']) . self::byte($dev['baseType']->size()) . self::byte($dev['devDataIndex']);
+                $def .= self::byte($dev['fieldNum']) . self::byte($devSize($dev)) . self::byte($dev['devDataIndex']);
             }
             $this->body .= $def;
         }
@@ -174,9 +172,24 @@ final class Writer
             $this->body .= self::encodeValue($info['def'], $info['size'], $info['value']);
         }
         foreach ($devFields as $dev) {
-            $this->body .= self::packBase($dev['baseType'], $dev['value']);
+            foreach ((array) $dev['value'] as $value) {
+                $this->body .= self::packBase($dev['baseType'], $value);
+            }
         }
         return $this;
+    }
+
+    /**
+     * Take the next of the 16 local types for a new message shape. Once they
+     * have all been used, this redefines the oldest one, and the shape that held
+     * it needs a new definition when it comes up again.
+     */
+    private function claimLocalType(string $cacheKey): int
+    {
+        $localType = $this->nextLocalType;
+        $this->nextLocalType = ($localType + 1) & 0x0F;
+        $this->defCache = array_filter($this->defCache, static fn (int $t): bool => $t !== $localType);
+        return $this->defCache[$cacheKey] = $localType;
     }
 
     public function toBytes(): string
@@ -323,21 +336,22 @@ final class Writer
 
     private static function packBase(BaseType $base, mixed $value): string
     {
+        if ($base === BaseType::Float32 || $base === BaseType::Float64) {
+            return pack($base === BaseType::Float32 ? 'g' : 'e', (float) $value);
+        }
+        // 0.29 m × 100 is 28.999…: round to the nearest raw value, don't cut off.
+        $int = is_float($value) ? (int) round($value) : (int) $value;
         return match ($base) {
             BaseType::Enum, BaseType::Uint8, BaseType::Uint8z, BaseType::Byte
-                => chr(((int) $value) & 0xFF),
+                => chr($int & 0xFF),
             BaseType::Sint8
-                => pack('c', (int) $value),
+                => pack('c', $int),
             BaseType::Uint16, BaseType::Uint16z, BaseType::Sint16
-                => pack('v', ((int) $value) & 0xFFFF),
+                => pack('v', $int & 0xFFFF),
             BaseType::Uint32, BaseType::Uint32z, BaseType::Sint32
-                => pack('V', ((int) $value) & 0xFFFFFFFF),
-            BaseType::Float32
-                => pack('g', (float) $value),
-            BaseType::Float64
-                => pack('e', (float) $value),
+                => pack('V', $int & 0xFFFFFFFF),
             BaseType::Sint64, BaseType::Uint64, BaseType::Uint64z
-                => pack('P', (int) $value),
+                => pack('P', $int),
             BaseType::String
                 => throw new \LogicException('strings encoded separately'),
         };

@@ -7,7 +7,9 @@ namespace Emontis\FitReader\Message;
 /**
  * A profile-resolved FIT message. `name` is null if the global message
  * number isn't in the loaded profile. `fields` is keyed by field name when
- * known, otherwise by numeric fieldDefNum.
+ * known, otherwise by numeric fieldDefNum. Developer (Connect IQ) fields sit
+ * among them under their declared names, or as `dev_<name>` where a native
+ * field already has that name.
  */
 final readonly class Message
 {

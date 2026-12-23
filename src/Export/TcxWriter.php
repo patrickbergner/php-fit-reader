@@ -28,8 +28,9 @@ use Emontis\FitReader\Profile\Profile;
  * `Other`.
  *
  * The caller controls which records become trackpoints per lap via the
- * `$resolveRecords` callback (`fn(Lap): iterable<Record>`); the default is the
- * lap's own raw records. See {@see \Emontis\FitReader\FitReader::activityToTcx()}.
+ * `$resolveRecords` callback (`fn(Lap, Session): iterable<Record>`, the second
+ * argument being the session the lap belongs to); the default is the lap's own
+ * raw records. See {@see \Emontis\FitReader\FitReader::activityToTcx()}.
  */
 final class TcxWriter
 {
@@ -43,7 +44,7 @@ final class TcxWriter
     private const AUTHOR_PART_NUMBER = '000-00000-00';
 
     /**
-     * @param (callable(Lap): iterable<Record>)|null $resolveRecords
+     * @param (callable(Lap, Session): iterable<Record>)|null $resolveRecords
      */
     public function toString(Activity $activity, ?callable $resolveRecords = null): string
     {
@@ -82,7 +83,7 @@ final class TcxWriter
     }
 
     /**
-     * @param (callable(Lap): iterable<Record>)|null $resolveRecords
+     * @param (callable(Lap, Session): iterable<Record>)|null $resolveRecords
      */
     public function writeFile(Activity $activity, string $path, ?callable $resolveRecords = null): void
     {
@@ -97,7 +98,7 @@ final class TcxWriter
     }
 
     /**
-     * @param callable(Lap): iterable<Record> $resolveRecords
+     * @param callable(Lap, Session): iterable<Record> $resolveRecords
      * @param array{name: string, unitId: int, productId: int, version: array{int, int}}|null $device
      */
     private function writeActivity(\XMLWriter $xml, Session $session, callable $resolveRecords, ?array $device): void
@@ -109,16 +110,16 @@ final class TcxWriter
         $xml->writeElement('Id', self::timeOrFallback($session->startTime, $session->records));
 
         // One <Lap> per lap; synthesize a single lap from the session when none.
-        $laps = $session->laps !== [] ? $session->laps : [new Lap($session->summary, $session->records)];
+        $laps = $session->laps !== [] ? $session->laps : [new Lap($session->summary, $session->records, $session->pausedSpans)];
         foreach ($laps as $lap) {
-            $this->writeLap($xml, $lap, $resolveRecords);
+            $this->writeLap($xml, $lap, $resolveRecords($lap, $session));
         }
 
         // <Notes> follows the <Lap> list per the Activity_t sequence. Carry the
         // original FIT sport/sub_sport so it survives the lossy Sport mapping.
         $notes = self::sportNotes($session);
         if ($notes !== null) {
-            $xml->writeElement('Notes', $notes);
+            $xml->writeElement('Notes', XmlFormat::text($notes));
         }
 
         // <Creator> (the recording device) follows <Notes>, when known.
@@ -136,7 +137,7 @@ final class TcxWriter
     {
         $xml->startElement('Creator');
         $xml->writeAttribute('xsi:type', 'Device_t');
-        $xml->writeElement('Name', $device['name']);
+        $xml->writeElement('Name', XmlFormat::text($device['name']));
         $xml->writeElement('UnitId', (string) $device['unitId']);
         $xml->writeElement('ProductID', (string) $device['productId']);
         $xml->startElement('Version');
@@ -166,19 +167,19 @@ final class TcxWriter
         $xml->endElement(); // Author
     }
 
-    /** @param callable(Lap): iterable<Record> $resolveRecords */
-    private function writeLap(\XMLWriter $xml, Lap $lap, callable $resolveRecords): void
+    /** @param iterable<Record> $records the lap's trackpoints */
+    private function writeLap(\XMLWriter $xml, Lap $lap, iterable $records): void
     {
         $xml->startElement('Lap');
         $xml->writeAttribute('StartTime', self::timeOrFallback($lap->startTime, $lap->records));
 
         // Required elements (schema sequence + minOccurs=1), defaulted to 0 when absent.
-        $xml->writeElement('TotalTimeSeconds', self::fmtFloat($lap->totalTimerTime ?? $lap->totalElapsedTime ?? 0.0, 2));
-        $xml->writeElement('DistanceMeters', self::fmtFloat($lap->totalDistance ?? 0.0, 2));
+        $xml->writeElement('TotalTimeSeconds', XmlFormat::number($lap->totalTimerTime ?? $lap->totalElapsedTime ?? 0.0, 2));
+        $xml->writeElement('DistanceMeters', XmlFormat::number($lap->totalDistance ?? 0.0, 2));
 
         $maxSpeed = self::asFloat($lap->field('enhanced_max_speed') ?? $lap->field('max_speed'));
         if ($maxSpeed !== null) {
-            $xml->writeElement('MaximumSpeed', self::fmtFloat($maxSpeed, 3));
+            $xml->writeElement('MaximumSpeed', XmlFormat::number($maxSpeed, 3));
         }
 
         $xml->writeElement('Calories', (string) (self::asInt($lap->field('total_calories')) ?? 0));
@@ -207,7 +208,7 @@ final class TcxWriter
 
         // <Track> only when at least one trackpoint exists (minOccurs=1 inside).
         $trackOpen = false;
-        foreach ($resolveRecords($lap) as $record) {
+        foreach ($records as $record) {
             if ($record->timestamp === null) {
                 continue; // Trackpoint/Time is required by the schema
             }
@@ -234,26 +235,26 @@ final class TcxWriter
         }
 
         $xml->startElement('Trackpoint');
-        $xml->writeElement('Time', self::isoZ($time));
+        $xml->writeElement('Time', XmlFormat::time($time));
 
         $pos = $r->position;
         if ($pos !== null) {
             $xml->startElement('Position');
-            $xml->writeElement('LatitudeDegrees', self::fmtCoord($pos->lat));
-            $xml->writeElement('LongitudeDegrees', self::fmtCoord($pos->lng));
+            $xml->writeElement('LatitudeDegrees', XmlFormat::coord($pos->lat));
+            $xml->writeElement('LongitudeDegrees', XmlFormat::coord($pos->lng));
             $xml->endElement();
         }
 
         $alt = $r->altitude;
         if ($alt !== null) {
-            $xml->writeElement('AltitudeMeters', self::fmtFloat($alt, 2));
+            $xml->writeElement('AltitudeMeters', XmlFormat::number($alt, 2));
         }
         $dist = $r->distance;
         if ($dist !== null) {
-            $xml->writeElement('DistanceMeters', self::fmtFloat($dist, 2));
+            $xml->writeElement('DistanceMeters', XmlFormat::number($dist, 2));
         }
         $hr = $r->heartRate;
-        if ($hr !== null) {
+        if ($hr !== null && $hr > 0) { // 0 means "no signal" and isn't valid under the schema
             $xml->startElement('HeartRateBpm');
             $xml->writeElement('Value', (string) $hr);
             $xml->endElement();
@@ -276,7 +277,7 @@ final class TcxWriter
             if ($speedMps !== null || $watts !== null) {
                 $xml->startElementNs('ax', 'TPX', null);
                 if ($speedMps !== null) {
-                    $xml->writeElementNs('ax', 'Speed', null, self::fmtFloat($speedMps, 3));
+                    $xml->writeElementNs('ax', 'Speed', null, XmlFormat::number($speedMps, 3));
                 }
                 if ($watts !== null) {
                     $xml->writeElementNs('ax', 'Watts', null, (string) $watts);
@@ -307,7 +308,7 @@ final class TcxWriter
         $xml->startElementNs('ax', 'LX', null);
         // LX sequence: AvgSpeed, …, AvgWatts, MaxWatts.
         if ($avgSpeed !== null) {
-            $xml->writeElementNs('ax', 'AvgSpeed', null, self::fmtFloat($avgSpeed, 3));
+            $xml->writeElementNs('ax', 'AvgSpeed', null, XmlFormat::number($avgSpeed, 3));
         }
         if ($avgWatts !== null) {
             $xml->writeElementNs('ax', 'AvgWatts', null, (string) $avgWatts);
@@ -444,7 +445,7 @@ final class TcxWriter
     {
         $t ??= self::firstTimestamp($records);
         $t ??= new \DateTimeImmutable('@0', new \DateTimeZone('UTC'));
-        return self::isoZ($t);
+        return XmlFormat::time($t);
     }
 
     /** @param Record[] $records */
@@ -457,26 +458,6 @@ final class TcxWriter
             }
         }
         return null;
-    }
-
-    private static function isoZ(\DateTimeInterface $t): string
-    {
-        return $t->format('Y-m-d\TH:i:s\Z');
-    }
-
-    private static function fmtCoord(float $v): string
-    {
-        // 8 decimals fully preserves the FIT semicircle resolution (~1 cm step).
-        return rtrim(rtrim(sprintf('%.8f', $v), '0'), '.');
-    }
-
-    private static function fmtFloat(float $v, int $decimals): string
-    {
-        $s = sprintf('%.' . $decimals . 'f', $v);
-        if (str_contains($s, '.')) {
-            $s = rtrim(rtrim($s, '0'), '.');
-        }
-        return $s === '' || $s === '-' ? '0' : $s;
     }
 
     private static function asFloat(mixed $v): ?float

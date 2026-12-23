@@ -15,7 +15,10 @@ use Emontis\FitReader\Protocol\BaseType;
  *  - For multi-element fields where the size is greater than one element,
  *    returns an array of values (with invalid elements as null).
  *  - Strings are trimmed at the first NUL.
- *  - The `byte` base type is returned as a binary string.
+ *  - The `byte` base type is returned as a binary string; it is invalid only
+ *    when all of its bytes are 0xFF.
+ *  - `uint64` values above PHP_INT_MAX don't fit a PHP int and are returned as
+ *    decimal strings.
  */
 final class ValueDecoder
 {
@@ -28,9 +31,8 @@ final class ValueDecoder
         }
 
         if ($type === BaseType::Byte) {
-            // Trim trailing 0xFF sentinel bytes; if all sentinel → null.
-            $trim = rtrim($raw, "\xFF");
-            return $trim === '' ? null : $trim;
+            // 0xFF is an ordinary byte as long as any other byte differs.
+            return trim($raw, "\xFF") === '' ? null : $raw;
         }
 
         $elemSize  = $type->size();
@@ -43,7 +45,7 @@ final class ValueDecoder
         for ($i = 0; $i < $count; $i++) {
             $bytes    = substr($raw, $i * $elemSize, $elemSize);
             $decoded  = self::decodeScalar($bytes, $type, $littleEndian);
-            $values[] = self::isInvalid($decoded, $type) ? null : $decoded;
+            $values[] = self::isInvalid($decoded, $type) ? null : self::unsigned($decoded, $type);
         }
 
         if ($count === 1) {
@@ -116,10 +118,17 @@ final class ValueDecoder
         $arr = unpack($le ? 'P' : 'J', $b);
         $v   = $arr === false ? 0 : ($arr[1] ?? 0);
         // PHP int is always signed on 64-bit, so uint64 and sint64 decode
-        // identically here. For unsigned semantics the caller would have to
-        // inspect the sign bit; for FIT activity files 64-bit values are rare
-        // and we accept the signed view.
+        // identically here; unsigned() corrects the large uint64 values once
+        // they have been checked against the (equally signed) sentinel.
         return is_int($v) || is_float($v) ? (int) $v : 0;
+    }
+
+    /** A uint64 above PHP_INT_MAX shows up as a negative int: spell it out as a decimal string instead. */
+    private static function unsigned(int|float|null $value, BaseType $type): int|float|string|null
+    {
+        return is_int($value) && $value < 0 && ($type === BaseType::Uint64 || $type === BaseType::Uint64z)
+            ? sprintf('%u', $value)
+            : $value;
     }
 
     private static function isInvalid(int|float|null $value, BaseType $type): bool

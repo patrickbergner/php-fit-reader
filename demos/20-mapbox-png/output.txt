@@ -2,4 +2,4 @@
 20 · Mapbox PNG — render the GPS track to an image
 ──────────────────────────────────────────────────────────────────────
 
-Rendered → tiergarten-map.png (943969 bytes)
+Rendered → tiergarten-map.png (730166 bytes)

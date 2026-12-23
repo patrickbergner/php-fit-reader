@@ -10,7 +10,7 @@ $session = FitReader::activity(DEMO_FIT_PATH)->sessions[0];
 
 demo_title('14', 'Aerobic decoupling & training load');
 
-// Two staple "how was this session?" numbers, computed from speed()/heartRate()
+// Two staple "how was this session?" numbers, computed from speed and heartRate
 // over the records — the sort of training insight the typed objects are for.
 //
 //   • Aerobic decoupling: does pace-per-heartbeat fade in the second half?

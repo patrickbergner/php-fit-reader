@@ -2,10 +2,10 @@
 17 · GPX 1.1 export — raw, normalized, and as a string
 ──────────────────────────────────────────────────────────────────────
 
-raw GPX        → tiergarten-raw.gpx (1332464 bytes)
-normalized GPX → tiergarten-normalized.gpx (2044810 bytes)
+raw GPX        → tiergarten-raw.gpx (1332380 bytes)
+normalized GPX → tiergarten-normalized.gpx (2044765 bytes)
 
-activityToGpxString(): 1332464 bytes. First lines:
+activityToGpxString(): 1332380 bytes. First lines:
 
   <?xml version="1.0" encoding="UTF-8"?>
   <gpx version="1.1" creator="emontis/fit-reader" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1" xmlns:fitr="https://emontis.com/xmlschemas/fit-reader/v1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd http://www.garmin.com/xmlschemas/TrackPointExtension/v1 http://www.garmin.com/xmlschemas/TrackPointExtensionv1.xsd">

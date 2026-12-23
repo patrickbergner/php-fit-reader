@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Emontis\FitReader\Geo;
 
 /**
- * Ramer–Douglas–Peucker polyline simplification with perpendicular
- * distance measured in **degrees of arc**, not meters. Adequate for
+ * Ramer–Douglas–Peucker polyline simplification with the distance to a
+ * segment measured in **degrees of arc**, not meters. Adequate for
  * thumbnail-map rendering, and avoids the haversine cost per inner
  * iteration. Iterative (stack-based) so input length is bounded only
  * by available memory, not the call stack.
@@ -54,8 +54,14 @@ final class DouglasPeucker
                     $pLng = $lng - $lng1;
                     $d2 = $pLat * $pLat + $pLng * $pLng;
                 } else {
-                    $num = ($lng - $lng1) * $dLat - ($lat - $lat1) * $dLng;
-                    $d2  = ($num * $num) / $segLen2;
+                    // Distance to the segment, not to the infinite line through
+                    // it: the turnaround of an out-and-back lies on that line,
+                    // far beyond the segment's end.
+                    $t    = (($lat - $lat1) * $dLat + ($lng - $lng1) * $dLng) / $segLen2;
+                    $t    = max(0.0, min(1.0, $t));
+                    $pLat = $lat - $lat1 - $t * $dLat;
+                    $pLng = $lng - $lng1 - $t * $dLng;
+                    $d2   = $pLat * $pLat + $pLng * $pLng;
                 }
                 if ($d2 > $maxD2) {
                     $maxD2 = $d2;

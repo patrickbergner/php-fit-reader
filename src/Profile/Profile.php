@@ -17,6 +17,9 @@ final class Profile
     /** @var array<string, array<int, string>>|null  typeName => value => label */
     private static ?array $types = null;
 
+    /** @var array<int, array<string, mixed>>  global number => native field names, as keys */
+    private static array $fieldNames = [];
+
     public static function message(int $globalNum): ?MessageDef
     {
         return self::messages()[$globalNum] ?? null;
@@ -25,6 +28,23 @@ final class Profile
     public static function field(int $globalNum, int $fieldDefNum): ?FieldDef
     {
         return self::messages()[$globalNum]->fields[$fieldDefNum] ?? null;
+    }
+
+    /**
+     * Does the message have a native field of this name? That includes the
+     * `position` the decoder adds to messages with a position_lat/position_long
+     * pair, and numbers, the keys of native fields the profile doesn't know.
+     */
+    public static function isNativeField(int $globalNum, string $name): bool
+    {
+        if (!isset(self::$fieldNames[$globalNum])) {
+            $names = array_column(self::message($globalNum)->fields ?? [], null, 'name');
+            if (isset($names['position_lat'], $names['position_long'])) {
+                $names['position'] = true;
+            }
+            self::$fieldNames[$globalNum] = $names;
+        }
+        return isset(self::$fieldNames[$globalNum][$name]) || ctype_digit($name);
     }
 
     public static function enumLabel(string $typeName, int $value): ?string
@@ -70,7 +90,8 @@ final class Profile
     /** Test/internal: force-reload generated data. */
     public static function reset(): void
     {
-        self::$messages = null;
-        self::$types    = null;
+        self::$messages   = null;
+        self::$types      = null;
+        self::$fieldNames = [];
     }
 }

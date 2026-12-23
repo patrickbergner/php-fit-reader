@@ -65,4 +65,15 @@ final class DouglasPeuckerTest extends TestCase
         self::assertLessThan(count($tight), count($loose));
         self::assertLessThanOrEqual(count($points), count($tight));
     }
+
+    /**
+     * The turnaround lies exactly on the line through start and end, but far
+     * beyond the segment between them.
+     */
+    public function testTurnaroundOfAnOutAndBackIsKept(): void
+    {
+        $points = [[0.0, 0.0], [0.0, 5.0], [0.0, 10.0], [0.0, 5.0], [0.0, 1.0]];
+
+        self::assertSame([[0.0, 0.0], [0.0, 10.0], [0.0, 1.0]], DouglasPeucker::simplify($points, 0.001));
+    }
 }

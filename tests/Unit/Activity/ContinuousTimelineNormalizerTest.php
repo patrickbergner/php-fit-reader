@@ -6,11 +6,15 @@ namespace Emontis\FitReader\Tests\Unit\Activity;
 
 use Emontis\FitReader\Activity\ContinuousTimelineNormalizer;
 use Emontis\FitReader\Activity\Record;
+use Emontis\FitReader\Value\GeoPoint;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ContinuousTimelineNormalizerTest extends TestCase
 {
+    /** Meters per degree of latitude on the sphere the GPS derivers use. */
+    private const METERS_PER_DEGREE = 6_371_008.8 * M_PI / 180;
+
     /**
      * Three consecutive 1-second records; the middle one carries the value
      * under test for the `zeroIsInvalid` field `power`.
@@ -189,5 +193,217 @@ final class ContinuousTimelineNormalizerTest extends TestCase
     {
         $this->expectException(\InvalidArgumentException::class);
         new ContinuousTimelineNormalizer(maxGapSeconds: 0.0);
+    }
+
+    /**
+     * With a record every 10 s, a pause of 2 s costs 2 s of active time — not
+     * the whole gap between the two records around it.
+     */
+    public function testShortPauseBetweenSparseRecordsOnlyTakesItsOwnTime(): void
+    {
+        $raw = array_map(
+            static fn (int $t): Record => new Record(['timestamp' => new \DateTimeImmutable('@' . $t), 'distance' => (float) $t]),
+            range(1000, 1100, 10),
+        );
+        $out = new ContinuousTimelineNormalizer()->normalize($raw, [[1041, 1043]]);
+
+        $seconds = self::seconds($out);
+        self::assertSame([...range(1000, 1040), ...range(1043, 1100)], $seconds, 'one row per second the timer ran');
+        self::assertSame(range(0, 98), array_map(static fn (Record $r): mixed => $r->field('active_seconds'), $out));
+        self::assertSame(100, $out[98]->field('elapsed_seconds'));
+    }
+
+    /** Stop, start and stop again within one second: a record on that second stays, a missing one isn't made up. */
+    public function testPausesThatTouchCollapseWithoutLosingTheRecordBetweenThem(): void
+    {
+        $spans = [[1010, 1020], [1020, 1030]];
+
+        $out = new ContinuousTimelineNormalizer()->normalize([...self::oneHzRun(1000, 11), ...self::oneHzRun(1030, 5)], $spans);
+        self::assertSame([...range(1000, 1010), ...range(1030, 1034)], self::seconds($out));
+
+        $out = new ContinuousTimelineNormalizer()->normalize([...self::oneHzRun(1000, 11), ...self::oneHzRun(1020, 1), ...self::oneHzRun(1030, 5)], $spans);
+        self::assertSame([...range(1000, 1010), 1020, ...range(1030, 1034)], self::seconds($out));
+    }
+
+    // --- Steps longer than a second -------------------------------------------
+
+    /** Every row holds what was true at its own timestamp, and the counters agree with it. */
+    public function testRowsOfALongerStepAreSnapshotsAtTheirTimestamp(): void
+    {
+        // Starts on an odd second and ends within a step.
+        $out = new ContinuousTimelineNormalizer(stepSeconds: 10)->normalize(self::oneHzRun(1009, 56));
+
+        self::assertSame([1009, 1019, 1029, 1039, 1049, 1059, 1064], self::seconds($out));
+        self::assertSame([0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 55.0], array_map(static fn (Record $r): ?float => $r->distance, $out));
+        foreach (['active_seconds', 'elapsed_seconds'] as $counter) {
+            self::assertSame([0, 10, 20, 30, 40, 50, 55], array_map(static fn (Record $r): mixed => $r->field($counter), $out));
+        }
+    }
+
+    public function testStepsStartOverAfterAPause(): void
+    {
+        $raw = [...self::oneHzRun(1000, 25), ...self::oneHzRun(1103, 15, 100.0)];
+        $out = new ContinuousTimelineNormalizer(stepSeconds: 10)->normalize($raw);
+
+        self::assertSame([1000, 1010, 1020, 1024, 1103, 1113, 1117], self::seconds($out));
+        self::assertSame([0, 10, 20, 24, 25, 35, 39], array_map(static fn (Record $r): mixed => $r->field('active_seconds'), $out));
+        self::assertSame([0, 10, 20, 24, 103, 113, 117], array_map(static fn (Record $r): mixed => $r->field('elapsed_seconds'), $out));
+    }
+
+    /** What counts is the time without a record, not the distance between two steps. */
+    public function testGapBelowTheThresholdIsBridgedAtAnyStep(): void
+    {
+        // 22 s without a record, within the default 30 s.
+        $raw = [...self::oneHzRun(1000, 20), ...self::oneHzRun(1041, 60, 41.0)];
+        $out = new ContinuousTimelineNormalizer(stepSeconds: 20)->normalize($raw);
+
+        self::assertSame([1000, 1020, 1040, 1060, 1080, 1100], self::seconds($out));
+        self::assertSame([0.0, 19.0, 19.0, 60.0, 80.0, 100.0], array_map(static fn (Record $r): ?float => $r->distance, $out));
+    }
+
+    // --- GPS-derived speed and pace --------------------------------------------
+
+    /** @return iterable<string, array{int, int, list<string>}> */
+    public static function recordingIntervals(): iterable
+    {
+        foreach ([1, 2, 3, 5, 10] as $interval) {
+            foreach ([1, 7] as $step) {
+                yield "a fix every {$interval} s, step {$step} s" => [$interval, $step, []];
+            }
+            // The position is then rebuilt from the coordinates on every row.
+            yield "a fix every {$interval} s, position excluded" => [$interval, 1, ['position']];
+        }
+    }
+
+    /**
+     * Constant 5 m/s is 18 km/h on every row, however rarely the device records
+     * a position: the filled rows in between are neither standstill nor jump.
+     *
+     * @param list<string> $exclude
+     */
+    #[DataProvider('recordingIntervals')]
+    public function testGpsSpeedDoesNotDependOnTheRecordingInterval(int $interval, int $step, array $exclude): void
+    {
+        $out = new ContinuousTimelineNormalizer(stepSeconds: $step, exclude: $exclude, derive: [
+            'raw'    => ContinuousTimelineNormalizer::kilometersPerHourFromGps(),
+            'smooth' => ContinuousTimelineNormalizer::kilometersPerHourFromGps(30),
+            'pace'   => ContinuousTimelineNormalizer::minutesPerKilometerFromGps(10),
+        ])->normalize(self::northbound(1000, 1300, $interval, 5.0));
+
+        self::assertSame([18.0], self::distinct($out, 'raw'));
+        self::assertSame([18.0], self::distinct($out, 'smooth'));
+        self::assertSame([3.33], self::distinct($out, 'pace'));
+    }
+
+    /** Rows before the first fix are filled with it, which must not move it back in time. */
+    public function testLateFirstFixDoesNotSlowDownTheFirstSpeed(): void
+    {
+        $out = new ContinuousTimelineNormalizer(derive: ['v' => ContinuousTimelineNormalizer::metersPerSecondFromGps()])
+            ->normalize([...self::oneHzRun(980, 20), ...self::northbound(1000, 1010, 1, 5.0)]);
+
+        self::assertCount(31, $out);
+        self::assertSame([5.0], self::distinct($out, 'v'));
+    }
+
+    /** At one fix per second, a window of n seconds averages n values. */
+    public function testSmoothingWindowIsExactlyAsLongAsRequested(): void
+    {
+        $raw = [];
+        $lat = 50.0;
+        foreach ([0, 0, 0, 12, 0, 0, 0] as $i => $meters) {
+            $lat += $meters / self::METERS_PER_DEGREE;
+            $raw[] = new Record(['timestamp' => new \DateTimeImmutable('@' . (1000 + $i)), 'position' => new GeoPoint($lat, 8.0)]);
+        }
+        $smoothed = static fn (int $window): array => array_map(
+            static fn (Record $r): mixed => $r->field('v'),
+            new ContinuousTimelineNormalizer(derive: ['v' => ContinuousTimelineNormalizer::metersPerSecondFromGps($window)])->normalize($raw),
+        );
+
+        self::assertSame([0.0, 0.0, 0.0, 12.0, 0.0, 0.0, 0.0], $smoothed(1));
+        self::assertSame([0.0, 0.0, 0.0, 6.0, 6.0, 0.0, 0.0], $smoothed(2));
+        self::assertSame([0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 0.0], $smoothed(3));
+    }
+
+    /** A normalizer may be used again, for the same records or for earlier ones. */
+    public function testReusedDeriverStartsOverWhenTimeGoesBack(): void
+    {
+        $normalizer = new ContinuousTimelineNormalizer(derive: ['v' => ContinuousTimelineNormalizer::metersPerSecondFromGps(10)]);
+
+        self::assertSame([5.0], self::distinct($normalizer->normalize(self::northbound(1000, 1060, 1, 5.0)), 'v'));
+        self::assertSame([3.0], self::distinct($normalizer->normalize(self::northbound(1000, 1060, 1, 3.0)), 'v'));
+    }
+
+    /** @return iterable<string, array{array{include?: list<string>, exclude?: list<string>, noFill?: list<string>}}> */
+    public static function outputsWithoutPosition(): iterable
+    {
+        yield 'include something else' => [['include' => ['heart_rate']]];
+        yield 'exclude all of it'      => [['exclude' => ['position', 'position_lat', 'position_long']]];
+        yield 'do not fill it'         => [['noFill' => ['position']]];
+    }
+
+    /**
+     * include, exclude and noFill shape the output; GPS derivers work all the same.
+     *
+     * @param array{include?: list<string>, exclude?: list<string>, noFill?: list<string>} $config
+     */
+    #[DataProvider('outputsWithoutPosition')]
+    public function testGpsDeriversWorkWithoutPositionInTheOutput(array $config): void
+    {
+        $out = new ContinuousTimelineNormalizer(...$config, derive: ['v' => ContinuousTimelineNormalizer::metersPerSecondFromGps()])
+            ->normalize(self::northbound(1000, 1012, 3, 5.0));
+
+        self::assertNull($out[1]->position, 'no fix in this second');
+        self::assertSame([5.0], self::distinct($out, 'v'));
+    }
+
+    public function testNoFillPositionLeavesRowsWithoutAFixEmpty(): void
+    {
+        $out = new ContinuousTimelineNormalizer(noFill: ['position'])->normalize(self::northbound(1000, 1010, 5, 5.0));
+
+        $located = array_keys(array_filter($out, static fn (Record $r): bool => $r->position !== null));
+        self::assertSame([0, 5, 10], $located);
+        // The coordinates are the same measurement as the position.
+        self::assertSame([0, 5, 10], array_keys(array_filter($out, static fn (Record $r): bool => $r->field('position_lat') !== null)));
+        self::assertSame([0, 5, 10], array_keys(array_filter($out, static fn (Record $r): bool => $r->field('position_long') !== null)));
+    }
+
+    /**
+     * A steady track due north with a fix every $interval seconds, as the
+     * decoder delivers it: both coordinates and the combined position.
+     *
+     * @return list<Record>
+     */
+    private static function northbound(int $from, int $to, int $interval, float $metersPerSecond): array
+    {
+        $out = [];
+        for ($t = $from; $t <= $to; $t += $interval) {
+            $lat   = 50.0 + ($t - $from) * $metersPerSecond / self::METERS_PER_DEGREE;
+            $out[] = new Record([
+                'timestamp'     => new \DateTimeImmutable('@' . $t),
+                'heart_rate'    => 120,
+                'position_lat'  => $lat,
+                'position_long' => 8.0,
+                'position'      => new GeoPoint($lat, 8.0),
+            ]);
+        }
+        return $out;
+    }
+
+    /**
+     * @param list<Record> $records
+     * @return list<int>
+     */
+    private static function seconds(array $records): array
+    {
+        return array_map(static fn (Record $r): int => $r->timestamp?->getTimestamp() ?? 0, $records);
+    }
+
+    /**
+     * @param list<Record> $records
+     * @return list<mixed> the different values a field takes
+     */
+    private static function distinct(array $records, string $field): array
+    {
+        return array_values(array_unique(array_map(static fn (Record $r): mixed => $r->field($field), $records), SORT_REGULAR));
     }
 }

@@ -11,7 +11,7 @@ $session = FitReader::activity(DEMO_FIT_PATH)->sessions[0];
 demo_title('11', 'Best splits — fastest 1 km / 5 km from the data, no export needed');
 
 // "Best efforts" are a pure read-the-objects analysis: every record already
-// carries a cumulative distance() and a timestamp(), so the fastest stretch of
+// carries a cumulative distance and a timestamp, so the fastest stretch of
 // any length is a sliding window over those two series. This is the kind of
 // thing you'd do on the Activity directly rather than round-tripping a file.
 

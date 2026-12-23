@@ -18,8 +18,8 @@ $rawPath = __DIR__ . '/tiergarten-raw.tcx';
 FitReader::activityToTcx($activity, $rawPath);
 printf("raw TCX        → %s (%d bytes)\n", basename($rawPath), filesize($rawPath));
 
-// $normalize is applied per lap, so the trackpoints under each <Lap> are the
-// continuous 1 second timeline. Add a GPS-derived speed and it flows into ax:Speed.
+// $normalize is applied to the whole session, whose continuous 1 second timeline
+// is then split up by <Lap>. Add a GPS-derived speed and it flows into ax:Speed.
 $normPath = __DIR__ . '/tiergarten-normalized.tcx';
 FitReader::activityToTcx($activity, $normPath, normalize: [
     'derive' => ['speed_kmh' => FitReader::perRun(fn () => FitReader::kilometersPerHourFromGps(10))],
